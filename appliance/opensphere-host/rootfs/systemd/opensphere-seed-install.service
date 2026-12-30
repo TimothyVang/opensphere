@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenSphere unattended install requested by the provisioning seed (then power off)
+After=opensphere-firstboot.service systemd-udev-settle.service local-fs.target
+Before=opensphere-hostd.service opensphere-datastores.service
+ConditionPathExists=/run/opensphere-install-request
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+# 0 = installed -> power off (the BMC / hypervisor boots the disk next); 3 = disk already installed -> carry on live
+ExecStart=/bin/sh -c '/usr/local/sbin/opensphere-install --from-seed; rc=$?; if [ "$rc" = 0 ]; then systemctl --no-block poweroff; elif [ "$rc" = 3 ]; then exit 0; else exit "$rc"; fi'
+
+[Install]
+WantedBy=multi-user.target

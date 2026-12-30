@@ -1,0 +1,16 @@
+namespace: opensphere
+name: virtualization
+version: 3.0.0
+readme: README.md
+authors:
+  - OpenSphere Project
+description: Clean-room MIT Ansible collection for OpenSphere multi-hypervisor control plane (inventory, VMs, clusters, backups, DFW, RBAC).
+license:
+  - MIT
+tags:
+  - virtualization
+  - kvm
+  - vmware
+  - proxmox
+  - opensphere
+repository: https://github.com/TimothyVang/opensphere

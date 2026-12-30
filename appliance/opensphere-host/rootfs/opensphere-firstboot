@@ -1,0 +1,83 @@
+#!/bin/bash
+# Per-host identity for OpenSphere: hostd API token and SSH host keys, created once.
+#
+# Provisioning seed (for unattended bare-metal / BMC virtual-media deployments): if a filesystem
+# labelled OSPHERESEED (FAT labels max 11 chars) is attached (e.g. iDRAC "RemovableDisk" virtual media, a USB stick), its
+#   hostd.env        -> /etc/opensphere/hostd.env      (token, VTEP / datastore / id settings)
+#   authorized_keys  -> /root/.ssh/authorized_keys     (key-only root SSH; passwords stay disabled)
+#   fstab            -> appended to /etc/fstab          (network datastore mounts, mounted before hostd)
+#   install          -> unattended install to disk      (`disk=/dev/sda` or `disk=auto`; live boots only; the
+#                                                        installed host keeps this seed's token, keys and mounts)
+# are installed before anything is generated. Without a seed, a random token is created.
+set -eu
+mkdir -p /etc/opensphere /var/lib/opensphere-hostd
+
+SEED=""
+for _ in $(seq 1 20); do
+  SEED="$(blkid -L OSPHERESEED 2>/dev/null || blkid -L OSPHERE-SEE 2>/dev/null || true)"
+  [ -n "$SEED" ] && break
+  udevadm settle -t 1 2>/dev/null || sleep 1
+done
+if [ -z "$SEED" ]; then
+  echo "opensphere-firstboot: no OSPHERESEED seed found; block devices: $(lsblk -dno NAME,TRAN,SIZE,LABEL 2>/dev/null | tr '\n' ';')"
+fi
+if [ -n "$SEED" ]; then
+  mkdir -p /run/opensphere-seed
+  if mount -o ro "$SEED" /run/opensphere-seed; then
+    if [ -f /run/opensphere-seed/hostd.env ]; then
+      install -m 0600 /run/opensphere-seed/hostd.env /etc/opensphere/hostd.env
+      echo "opensphere-firstboot: hostd.env installed from seed $SEED"
+    fi
+    if [ -f /run/opensphere-seed/authorized_keys ]; then
+      install -d -m 0700 /root/.ssh
+      install -m 0600 /run/opensphere-seed/authorized_keys /root/.ssh/authorized_keys
+      echo "opensphere-firstboot: root authorized_keys installed from seed $SEED"
+    fi
+    if [ -f /run/opensphere-seed/fstab ] && ! grep -q '^# opensphere-seed datastores' /etc/fstab; then
+      # datastore mounts (e.g. `10.0.0.5:/ /datastore/nfs01 nfs4 vers=4.2,hard,_netdev 0 0`), mounted by
+      # opensphere-datastores.service before hostd starts
+      { echo '# opensphere-seed datastores'; grep -v '^[[:space:]]*#' /run/opensphere-seed/fstab | tr -d '\r'; } >> /etc/fstab
+      echo "opensphere-firstboot: datastore mounts added from seed $SEED"
+    fi
+    if [ -f /run/opensphere-seed/network.yaml ]; then
+      install -d -m 0755 /etc/netplan
+      install -m 0600 /run/opensphere-seed/network.yaml /etc/netplan/01-opensphere-seed.yaml
+      netplan apply 2>/dev/null || true
+      echo "opensphere-firstboot: static network.yaml installed from seed $SEED"
+    fi
+    if [ -f /run/opensphere-seed/install ] && [ -d /run/live/medium ]; then
+      # unattended install to disk (live boots only: an installed host booting with the seed still attached
+      # never reinstalls itself); performed by opensphere-seed-install.service, which then powers off
+      tr -d '\r' < /run/opensphere-seed/install > /run/opensphere-install-request
+      echo "opensphere-firstboot: unattended install requested by seed $SEED ($(grep -m1 '^disk=' /run/opensphere-install-request || echo 'disk=?'))"
+    fi
+    umount /run/opensphere-seed
+  fi
+fi
+
+# Hostname = the host id from the seed (every host from the ISO is otherwise "opensphere-host": Ceph CRUSH buckets,
+# logs and SSH would not tell hosts apart).
+HID="$(sed -n 's/^OPENSPHERE_HOSTD_ID=//p' /etc/opensphere/hostd.env 2>/dev/null | tr -d '\r' | head -1)"
+if printf '%s' "$HID" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'; then
+  echo "$HID" > /etc/hostname
+  hostname "$HID"
+  sed -i "s/^127\.0\.1\.1 .*/127.0.1.1 $HID/" /etc/hosts
+  echo "opensphere-firstboot: hostname $HID"
+fi
+
+if [ ! -s /etc/opensphere/hostd.env ]; then
+  umask 077
+  TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  # Secure default: bind VNC strictly to 127.0.0.1 so consoles are brokered exclusively through authenticated TLS control-plane
+  printf 'OPENSPHERE_HOSTD_TOKEN=%s\nOPENSPHERE_HOSTD_PORT=8445\nOPENSPHERE_HOSTD_HOST=0.0.0.0\nOPENSPHERE_HOSTD_VNC_BIND=127.0.0.1\n' "$TOKEN" > /etc/opensphere/hostd.env
+fi
+# Zero-touch control-plane auto-enrollment when OPENSPHERE_CONTROL_PLANE_URL + OPENSPHERE_ENROLL_TOKEN are configured in seed
+CP_URL="$(sed -n 's/^OPENSPHERE_CONTROL_PLANE_URL=//p' /etc/opensphere/hostd.env 2>/dev/null | tr -d '\r' | head -1)"
+ENROLL_TOK="$(sed -n 's/^OPENSPHERE_ENROLL_TOKEN=//p' /etc/opensphere/hostd.env 2>/dev/null | tr -d '\r' | head -1)"
+if [ -n "$CP_URL" ] && [ -n "$ENROLL_TOK" ] && [ ! -f /etc/opensphere/enrolled ]; then
+  curl -fsS --max-time 15 -X POST "${CP_URL}/api/v1/hosts" \
+    -H "Authorization: Bearer ${ENROLL_TOK}" -H "Content-Type: application/json" \
+    -d "{\"name\":\"$(hostname)\",\"driver\":\"hostd\",\"address\":\"$(hostname -I | awk '{print $1}'):8445\"}" \
+    && date -u +%FT%TZ > /etc/opensphere/enrolled || true
+fi
+ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1 || ssh-keygen -A

@@ -1,0 +1,44 @@
+# OpenSphere Bare-Metal KVM Hypervisor Node (`opensphere-host`)
+# Replaces proprietary ESXi host — runs directly on bare-metal Linux with `/dev/kvm`
+# Supports both ARM64 (aarch64 / NVIDIA DGX Spark) and x86_64 servers.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    xz-utils \
+    qemu-utils \
+    nftables \
+    iproute2 \
+    && ARCH="$(dpkg --print-architecture)" \
+    && if [ "$ARCH" = "arm64" ]; then \
+         apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64; \
+         NODE_ARCH="arm64"; \
+       else \
+         apt-get install -y --no-install-recommends qemu-system-x86 ovmf; \
+         NODE_ARCH="x64"; \
+       fi \
+    && NODE_VER="v24.13.0" \
+    && curl -fsSL "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt" \
+       | grep "linux-${NODE_ARCH}.tar.xz" | head -n 1 | awk '{print $2}' > /tmp/node.tar.name \
+    && TAR_NAME="$(cat /tmp/node.tar.name)" \
+    && curl -fsSL "https://nodejs.org/dist/latest-v24.x/${TAR_NAME}" -o "/tmp/${TAR_NAME}" \
+    && tar -xJf "/tmp/${TAR_NAME}" -C /usr/local --strip-components=1 \
+    && rm -rf "/tmp/${TAR_NAME}" /tmp/node.tar.name /var/lib/apt/lists/*
+
+WORKDIR /opt/opensphere
+COPY package.json tsconfig.json ./
+COPY apps/hostd ./apps/hostd
+
+RUN npm install --no-audit --no-fund --omit=optional tsx
+
+ENV OPENSPHERE_HOSTD_HOST=0.0.0.0
+ENV OPENSPHERE_HOSTD_PORT=8445
+ENV OPENSPHERE_HOSTD_STATE_DIR=/var/lib/opensphere-hostd
+
+VOLUME ["/var/lib/opensphere-hostd"]
+EXPOSE 8445 5901-5950
+
+CMD ["./node_modules/.bin/tsx", "apps/hostd/src/index.ts"]

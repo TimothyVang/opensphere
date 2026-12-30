@@ -1,0 +1,17 @@
+services:
+  opensphere:
+    build: .
+    container_name: opensphere
+    ports:
+      - "8443:8443"
+    environment:
+      PORT: "8443"
+      OPENSPHERE_ADMIN_PASSWORD: "${OPENSPHERE_ADMIN_PASSWORD:-}"
+      OPENSPHERE_AGENT_CLIENT_SECRET: "${OPENSPHERE_AGENT_CLIENT_SECRET:-}"
+      OPENSPHERE_ENABLE_LIVE_DRIVERS: "${OPENSPHERE_ENABLE_LIVE_DRIVERS:-0}"
+    volumes:
+      - opensphere_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  opensphere_data:

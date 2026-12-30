@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenSphere Rack Crash-Cart Graphical Kiosk (Wayland / Cage)
+After=systemd-user-sessions.service opensphere-server.service
+Wants=opensphere-server.service
+
+[Service]
+Type=simple
+User=opensphere-kiosk
+PAMName=login
+TTYPath=/dev/tty7
+StandardInput=tty
+StandardOutput=journal
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+ExecStart=/usr/bin/cage -s -- /usr/bin/opensphere-desktop --connect https://127.0.0.1:8443 --cluster localhost
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

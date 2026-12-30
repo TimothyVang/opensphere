@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0e11" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f6f8" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>OpenSphere — Multi-Hypervisor Control Plane</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400..700&family=Schibsted+Grotesk:wght@400..800&display=swap" rel="stylesheet" />
+    <!-- Agent discovery: ARD manifest, llms.txt, A2A card, MCP server card -->
+    <link rel="ard" href="/.well-known/ard.json" type="application/json" />
+    <link rel="alternate" href="/llms.txt" type="text/markdown" title="llms.txt" />
+    <link rel="alternate" href="/.well-known/agent-card.json" type="application/a2a-agent-card+json" title="A2A agent card" />
+    <link rel="alternate" href="/mcp/server-card" type="application/mcp-server-card+json" title="MCP server card" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

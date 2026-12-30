@@ -1,0 +1,17 @@
+# OpenSphere multi-host lab node: a privileged container that behaves like one
+# bare-metal hypervisor host (own netns + real kernel netdevs, nftables, OVS, /dev/kvm QEMU).
+FROM node:24-slim
+ENV DEBIAN_FRONTEND=noninteractive
+# Ceph client matching the lab cluster (Squid 19.2.x) from download.ceph.com, signed with Ceph's release key.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && install -d /etc/apt/keyrings && curl -fsSL https://download.ceph.com/keys/release.asc -o /etc/apt/keyrings/ceph.asc \
+ && echo "deb [signed-by=/etc/apt/keyrings/ceph.asc] https://download.ceph.com/debian-squid bookworm main" > /etc/apt/sources.list.d/ceph.list \
+ && rm -rf /var/lib/apt/lists/*
+RUN ARCH="$(dpkg --print-architecture)" \
+ && if [ "$ARCH" = "arm64" ]; then QEMU="qemu-system-arm qemu-efi-aarch64"; else QEMU="qemu-system-x86 ovmf nasm"; fi \
+ && apt-get update && apt-get install -y --no-install-recommends $QEMU \
+      qemu-utils qemu-system-common iproute2 iputils-ping nftables kmod openvswitch-switch \
+      tcpdump procps socat ca-certificates xorriso mtools busybox-static cpio binutils curl \
+      nfs-kernel-server nfs-common linux-image-${ARCH} ceph-common qemu-block-extra \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/opensphere

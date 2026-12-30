@@ -1,0 +1,33 @@
+name: opensphere-hostd
+arch: "${GOARCH}"
+platform: linux
+version: "3.0.0"
+section: admin
+priority: optional
+maintainer: "OpenSphere Maintainers <maintainers@opensphere.io>"
+description: |
+  OpenSphere Bare-Metal Hypervisor Host Daemon (KVM / QEMU / libvirt / OVS / nftables / ZFS)
+  and tty1 Direct Console UI (opensphere-dcui).
+homepage: "https://github.com/TimothyVang/opensphere"
+license: MIT
+recommends:
+  - qemu-system-x86
+  - nftables
+  - openvswitch-switch
+contents:
+  - src: "../../dist/linux/${GOARCH}/opensphere-hostd"
+    dst: /usr/bin/opensphere-hostd
+    file_info:
+      mode: 0755
+  - src: "../../dist/linux/${GOARCH}/opensphere-dcui"
+    dst: /usr/bin/opensphere-dcui
+    file_info:
+      mode: 0755
+  - src: "./systemd/opensphere-hostd.service"
+    dst: /lib/systemd/system/opensphere-hostd.service
+    file_info:
+      mode: 0644
+  - src: "./systemd/opensphere-dcui.service"
+    dst: /lib/systemd/system/opensphere-dcui.service
+    file_info:
+      mode: 0644

@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenSphere Bare-Metal KVM Hypervisor Daemon (opensphere-hostd)
+Wants=network-online.target
+After=network-online.target opensphere-firstboot.service opensphere-seed-install.service opensphere-datastores.service openvswitch-switch.service
+ConditionKernelCommandLine=!opensphere.autoinstall
+# a seed-requested install is running (the request file is removed when the disk is already installed)
+ConditionPathExists=!/run/opensphere-install-request
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/opensphere
+Environment=OPENSPHERE_HOSTD_HOST=0.0.0.0
+Environment=OPENSPHERE_HOSTD_VNC_BIND=0.0.0.0
+EnvironmentFile=-/etc/opensphere/hostd.env
+Environment=OPENSPHERE_HOSTD_STATE_DIR=/var/lib/opensphere-hostd
+ExecStart=/opt/opensphere/node_modules/.bin/tsx apps/hostd/src/index.ts
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,51 @@
+# OpenSphere v3.0 Full Bare-Metal Stack (Zero ESXi!)
+# Runs BOTH:
+#   1. opensphere-host      — Bare-metal KVM/QEMU hypervisor node (/dev/kvm, QCOW2, VNC, DCUI)
+#   2. opensphere-appliance — Control Plane (SSO/OpenCA/WebAuthn, DRS/HA, SDN, MCP, ZRLE Console)
+#
+# Usage on any bare-metal Linux host (x86_64 or ARM64):
+#   OPENSPHERE_ISSUER=http://<HOST_IP>:8443 docker compose -f appliance/docker-compose.baremetal.yml up -d --build
+services:
+  opensphere-host:
+    build:
+      context: ..
+      dockerfile: appliance/opensphere-host/Dockerfile.host
+    container_name: opensphere-host
+    restart: unless-stopped
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      OPENSPHERE_HOSTD_HOST: "0.0.0.0"
+      OPENSPHERE_HOSTD_PORT: "8445"
+      OPENSPHERE_HOSTD_ADVERTISE: "opensphere-host"
+      OPENSPHERE_HOSTD_VNC_BIND: "0.0.0.0"
+      OPENSPHERE_HOSTD_TOKEN: "${OPENSPHERE_HOSTD_TOKEN:-opensphere-baremetal-token}"
+    ports:
+      - "8445:8445"
+    volumes:
+      - opensphere_host_disks:/var/lib/opensphere-hostd
+
+  opensphere-appliance:
+    build:
+      context: ..
+      dockerfile: appliance/opensphere-appliance/Dockerfile.appliance
+    container_name: opensphere-appliance
+    restart: unless-stopped
+    depends_on:
+      - opensphere-host
+    environment:
+      OPENSPHERE_HOST: "0.0.0.0"
+      OPENSPHERE_PORT: "8443"
+      OPENSPHERE_DATA_DIR: "/var/lib/opensphere"
+      OPENSPHERE_ISSUER: "${OPENSPHERE_ISSUER:-http://127.0.0.1:8443}"
+      OPENSPHERE_CORS_ORIGINS: "${OPENSPHERE_CORS_ORIGINS:-http://127.0.0.1:8443,http://localhost:8443}"
+      OPENSPHERE_ENABLE_LIVE_DRIVERS: "1"
+      OPENSPHERE_HOSTD_TOKEN: "${OPENSPHERE_HOSTD_TOKEN:-opensphere-baremetal-token}"
+    ports:
+      - "8443:8443"
+    volumes:
+      - opensphere_control_data:/var/lib/opensphere
+
+volumes:
+  opensphere_host_disks:
+  opensphere_control_data:

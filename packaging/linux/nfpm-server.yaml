@@ -1,0 +1,32 @@
+name: opensphere-server
+arch: "${GOARCH}"
+platform: linux
+version: "3.0.0"
+section: admin
+priority: optional
+maintainer: "OpenSphere Maintainers <maintainers@opensphere.io>"
+description: |
+  OpenSphere v3 Multi-Hypervisor Control Plane (vCenter, ESXi, Proxmox VE, KVM, Hyper-V).
+  Self-contained single-binary server with embedded Silicon Rack UI, Zero-Trust OIDC/PKCE,
+  OpenCA X.509v3 PKI, OpenDRS/HA, OpenSDN nftables/OVS compiler, and ZRLE HTML5 RFB console.
+homepage: "https://github.com/TimothyVang/opensphere"
+license: MIT
+contents:
+  - src: "../../dist/linux/${GOARCH}/opensphere-server"
+    dst: /usr/bin/opensphere-server
+    file_info:
+      mode: 0755
+  - src: "./systemd/opensphere-server.service"
+    dst: /lib/systemd/system/opensphere-server.service
+    file_info:
+      mode: 0644
+  - dst: /etc/opensphere
+    type: dir
+    file_info:
+      mode: 0750
+  - dst: /var/lib/opensphere
+    type: dir
+    file_info:
+      mode: 0750
+scripts:
+  postinstall: ./postinst-server.sh

@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenSphere network datastores (NFS / CephFS mounts from fstab)
+Wants=network-online.target
+After=network-online.target opensphere-firstboot.service
+Before=opensphere-hostd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opensphere-datastores
+RemainAfterExit=yes
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

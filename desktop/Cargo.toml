@@ -1,0 +1,55 @@
+[package]
+name = "opensphere-desktop"
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+description = "OpenSphere Native Desktop Client (Windows WebView2 & Linux WebKitGTK) — multi-cluster TLS gateway, OS keyring, RFB keyboard grab, and HTTP 206 local ISO virtual media streamer."
+default-run = "opensphere-desktop"
+
+[lib]
+name = "opensphere_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "opensphere-desktop"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+futures-util = "0.3"
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "fs", "io-util", "process", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = "0.26"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+strip = true
+panic = "abort"
+
+[profile.release.package.webview2-com]
+opt-level = 1

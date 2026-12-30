@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenSphere first-boot identity (hostd token, SSH host keys)
+Before=opensphere-hostd.service ssh.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+ExecStart=/usr/local/sbin/opensphere-firstboot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

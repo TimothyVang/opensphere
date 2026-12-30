@@ -1,0 +1,338 @@
+#!/bin/bash
+# opensphere-install — install the running OpenSphere live image to a local disk.
+#
+#   opensphere-install --interactive          pick a disk on the console and confirm by typing its name
+#   opensphere-install --disk /dev/sda --yes  unattended
+#   opensphere-install --from-cmdline         read the disk from `opensphere.autoinstall=<disk>`
+#   opensphere-install --from-seed            read `disk=<dev|auto>` [`force=1`] from the provisioning seed's
+#                                             install request; keeps the seed's identity; exit 3 = already installed
+#
+# Layout (GPT): 1 MiB BIOS boot (ef02) | 512 MiB EFI System (ef00) | ext4 root (rest).
+# GRUB is installed for BIOS (i386-pc) and UEFI (x86_64-efi, removable path), so the disk boots
+# on legacy and UEFI firmware without NVRAM entries.
+set -euo pipefail
+
+DISK=""; DISK2=""; ASSUME_YES=0; MODE="args"; KEEP_IDENTITY=0; BOOT_LAYOUT="single"; ENCRYPT_LUKS=0; AB_SLOTS=1
+REQUEST="/run/opensphere-install-request"
+SQUASHFS="${OPENSPHERE_SQUASHFS:-/run/live/medium/live/filesystem.squashfs}"
+TARGET="/mnt/opensphere-target"
+
+log() { echo "[opensphere-install] $*"; }
+die() { echo "[opensphere-install] ERROR: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --disk) DISK="$2"; shift 2 ;;
+    --raid1) BOOT_LAYOUT="raid1"; DISK2="$2"; shift 2 ;;
+    --zfs-mirror) BOOT_LAYOUT="zfs-mirror"; DISK2="$2"; shift 2 ;;
+    --encrypt-luks) ENCRYPT_LUKS=1; shift ;;
+    --single-slot) AB_SLOTS=0; shift ;;
+    --yes) ASSUME_YES=1; shift ;;
+    --interactive) MODE="interactive"; shift ;;
+    --from-cmdline) MODE="cmdline"; shift ;;
+    --from-seed) MODE="seed"; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+live_medium_disk() {
+  local src
+  src="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
+  [ -n "$src" ] && lsblk -no PKNAME "$src" 2>/dev/null | head -1 || true
+}
+
+if [ "$MODE" = "seed" ]; then
+  [ -f "$REQUEST" ] || die "no install request at $REQUEST"
+  DISK="$(sed -n 's/^disk=//p' "$REQUEST" | head -1)"
+  FORCE="$(sed -n 's/^force=//p' "$REQUEST" | head -1)"
+  if [ "$DISK" = "auto" ] || [ -z "$DISK" ]; then
+    # exactly one eligible disk: not the live medium, not the seed, not removable/read-only, >= 8 GiB
+    MEDIUM="$(live_medium_disk)"
+    SEEDDEV="$(blkid -L OSPHERESEED 2>/dev/null || true)"; SEEDDISK="$( [ -n "$SEEDDEV" ] && lsblk -no PKNAME "$SEEDDEV" 2>/dev/null | head -1 || true)"
+    mapfile -t CANDS < <(lsblk -dpbno NAME,TYPE,RM,RO,SIZE | awk '$2=="disk" && $3==0 && $4==0 && $5>=8589934592 {print $1}' \
+      | grep -v -E "/(${MEDIUM:-__none__}|${SEEDDISK:-__none__}|$(basename "${SEEDDEV:-__none__}"))$" || true)
+    [ "${#CANDS[@]}" -eq 1 ] || die "disk=auto needs exactly one eligible disk, found ${#CANDS[@]} (${CANDS[*]:-none}); name it with disk=/dev/..."
+    DISK="${CANDS[0]}"
+  fi
+  if lsblk -no PARTLABEL "$DISK" 2>/dev/null | grep -Eqx 'opensphere-(root(-a)?|zfs)' && [ "${FORCE:-0}" != "1" ]; then
+    log "$DISK already holds an OpenSphere install; not reinstalling (force=1 in the seed overrides)"
+    rm -f "$REQUEST"
+    exit 3
+  fi
+  ASSUME_YES=1; KEEP_IDENTITY=1
+elif [ "$MODE" = "cmdline" ]; then
+  DISK="$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^opensphere\.autoinstall=//p' | head -1)"
+  [ -n "$DISK" ] || die "opensphere.autoinstall=<disk> not set on the kernel command line"
+  ASSUME_YES=1
+elif [ "$MODE" = "interactive" ]; then
+  clear || true
+  echo "=================== OpenSphere Hypervisor 3.0 — Disk Installer ==================="
+  MEDIUM="$(live_medium_disk)"
+  mapfile -t DISKS < <(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}' | grep -v "/${MEDIUM:-__none__}$" || true)
+  [ "${#DISKS[@]}" -gt 0 ] || die "no installable disks found"
+  i=1
+  for d in "${DISKS[@]}"; do
+    printf '  [%d] %-14s %8s  %s\n' "$i" "$d" "$(lsblk -dno SIZE "$d")" "$(lsblk -dno MODEL "$d" | xargs)"
+    i=$((i + 1))
+  done
+  read -r -p "Select target disk number: " n
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le "${#DISKS[@]}" ] || die "invalid selection"
+  DISK="${DISKS[$((n - 1))]}"
+  echo "ALL DATA ON $DISK WILL BE ERASED."
+  read -r -p "Type the disk name ($DISK) to confirm: " confirm
+  [ "$confirm" = "$DISK" ] || die "confirmation did not match; nothing was changed"
+  ASSUME_YES=1
+fi
+
+[ -n "$DISK" ] || die "no disk given (use --disk, --interactive or --from-cmdline)"
+[ -b "$DISK" ] || die "$DISK is not a block device"
+[ "$ASSUME_YES" = "1" ] || die "refusing to erase $DISK without --yes"
+[ -f "$SQUASHFS" ] || die "live image not found at $SQUASHFS"
+if [ "$BOOT_LAYOUT" = "raid1" ]; then
+  [ -n "$DISK2" ] && [ -b "$DISK2" ] || die "--raid1 requires a second block device"
+  command -v mdadm >/dev/null || die "mdadm is required for --raid1"
+fi
+if [ "$BOOT_LAYOUT" = "zfs-mirror" ]; then
+  [ -n "$DISK2" ] && [ -b "$DISK2" ] || die "--zfs-mirror requires a second block device"
+  command -v zpool >/dev/null && command -v zfs >/dev/null || die "zfsutils-linux (zpool/zfs) is required for --zfs-mirror"
+fi
+if [ "$ENCRYPT_LUKS" = "1" ]; then
+  command -v cryptsetup >/dev/null || die "cryptsetup is required for --encrypt-luks"
+fi
+
+part() { case "$1" in *[0-9]) echo "${1}p$2" ;; *) echo "${1}$2" ;; esac; }
+P_BIOS="$(part "$DISK" 1)"; P_ESP="$(part "$DISK" 2)"; P_ROOT="$(part "$DISK" 3)"; P_DATA=""
+
+log "partitioning $DISK (GPT: bios_grub + ESP + root)"
+umount -R "$TARGET" 2>/dev/null || true
+wipefs -af "$DISK" >/dev/null
+sgdisk --zap-all "$DISK" >/dev/null
+if [ "$BOOT_LAYOUT" = "zfs-mirror" ]; then
+  sgdisk -n1:0:+1M -t1:ef02 -c1:bios-boot \
+         -n2:0:+512M -t2:ef00 -c2:EFI \
+         -n3:0:0 -t3:bf00 -c3:opensphere-zfs "$DISK" >/dev/null
+elif [ "$AB_SLOTS" = "1" ]; then
+  # Dual A/B immutable root slots (24 GiB each) + persistent /var/lib/opensphere-hostd data partition
+  sgdisk -n1:0:+1M -t1:ef02 -c1:bios-boot \
+         -n2:0:+512M -t2:ef00 -c2:EFI \
+         -n3:0:+24G -t3:8300 -c3:opensphere-root-a \
+         -n4:0:+24G -t4:8300 -c4:opensphere-root-b \
+         -n5:0:0 -t5:8300 -c5:opensphere-data "$DISK" >/dev/null
+  P_DATA="$(part "$DISK" 5)"
+else
+  sgdisk -n1:0:+1M -t1:ef02 -c1:bios-boot \
+         -n2:0:+512M -t2:ef00 -c2:EFI \
+         -n3:0:0 -t3:8300 -c3:opensphere-root "$DISK" >/dev/null
+fi
+partprobe "$DISK" 2>/dev/null || true
+udevadm settle
+WAIT_PARTS=("$P_ESP" "$P_ROOT")
+[ -n "$P_DATA" ] && WAIT_PARTS+=("$P_DATA")
+for p in "${WAIT_PARTS[@]}"; do
+  for _ in $(seq 1 20); do [ -b "$p" ] && break; sleep 0.5; done
+  [ -b "$p" ] || die "partition $p did not appear"
+done
+
+RAW_LUKS_DEV=""
+ROOT_UUID=""
+DATA_UUID=""
+P_ESP2=""
+
+if [ "$BOOT_LAYOUT" = "zfs-mirror" ]; then
+  log "creating ZFS mirrored root pool (rpool) across $DISK and $DISK2"
+  wipefs -af "$DISK2" >/dev/null
+  sgdisk --zap-all "$DISK2" >/dev/null
+  sgdisk --replicate="$DISK2" "$DISK" >/dev/null && sgdisk -G "$DISK2" >/dev/null && partprobe "$DISK2" && udevadm settle
+  P_ESP2="$(part "$DISK2" 2)"
+  P_ROOT2="$(part "$DISK2" 3)"
+  for p in "$P_ESP2" "$P_ROOT2"; do
+    for _ in $(seq 1 20); do [ -b "$p" ] && break; sleep 0.5; done
+    [ -b "$p" ] || die "partition $p did not appear on $DISK2"
+  done
+  ZPOOL_OPTS=(-f -o ashift=12 -o compatibility=grub2 -O mountpoint=none -O compression=lz4 -O atime=off -O acltype=posixacl -O xattr=sa -R "$TARGET")
+  if [ "$ENCRYPT_LUKS" = "1" ]; then
+    mkdir -p /etc/opensphere
+    head -c 32 /dev/urandom > /etc/opensphere/zfs-rpool.key
+    chmod 0600 /etc/opensphere/zfs-rpool.key
+    ZPOOL_OPTS+=(-O encryption=aes-256-gcm -O keyformat=raw -O keylocation=file:///etc/opensphere/zfs-rpool.key)
+  fi
+  zpool create "${ZPOOL_OPTS[@]}" rpool mirror "$P_ROOT" "$P_ROOT2"
+  zfs create -o canmount=off -o mountpoint=none rpool/ROOT
+  if [ "$AB_SLOTS" = "1" ]; then
+    zfs create -o canmount=noauto -o mountpoint=/ rpool/ROOT/opensphere-a
+    zfs create -o canmount=noauto -o mountpoint=/ rpool/ROOT/opensphere-b
+    zfs mount rpool/ROOT/opensphere-a
+    zpool set bootfs=rpool/ROOT/opensphere-a rpool
+  else
+    zfs create -o canmount=noauto -o mountpoint=/ rpool/ROOT/opensphere
+    zfs mount rpool/ROOT/opensphere
+    zpool set bootfs=rpool/ROOT/opensphere rpool
+  fi
+  zfs create -o mountpoint=/var/lib/opensphere-hostd rpool/var-lib-hostd
+  log "formatting ESP"
+  mkfs.vfat -F 32 -n OSPHERE-EFI "$P_ESP" >/dev/null
+  mkfs.vfat -F 32 -n OSPHERE-EFI2 "$P_ESP2" >/dev/null
+  log "copying system image ($(du -h "$SQUASHFS" | cut -f1) squashfs)"
+  unsquashfs -f -q -n -d "$TARGET" "$SQUASHFS" >/dev/null
+  mkdir -p "$TARGET/boot/efi" "$TARGET/var/lib/opensphere-hostd" "$TARGET"/{proc,sys,dev,run,tmp}
+  chmod 1777 "$TARGET/tmp"
+  mount "$P_ESP" "$TARGET/boot/efi"
+  ESP_UUID="$(blkid -s UUID -o value "$P_ESP")"
+  ROOT_UUID="zfs:rpool"
+  cat > "$TARGET/etc/fstab" <<EOF
+UUID=${ESP_UUID}  /boot/efi vfat umask=0077        0 1
+EOF
+  if [ "$ENCRYPT_LUKS" = "1" ] && [ -f /etc/opensphere/zfs-rpool.key ]; then
+    install -d -m 0700 "$TARGET/etc/opensphere"
+    install -m 0600 /etc/opensphere/zfs-rpool.key "$TARGET/etc/opensphere/zfs-rpool.key"
+  fi
+else
+  if [ "$BOOT_LAYOUT" = "raid1" ]; then
+    log "assembling mdadm RAID1 mirrored root across $DISK and $DISK2"
+    wipefs -af "$DISK2" >/dev/null
+    sgdisk --zap-all "$DISK2" >/dev/null
+    sgdisk --replicate="$DISK2" "$DISK" >/dev/null && sgdisk -G "$DISK2" >/dev/null && partprobe "$DISK2" && udevadm settle
+    P_ESP2="$(part "$DISK2" 2)"
+    P_ROOT2="$(part "$DISK2" 3)"
+    for p in "$P_ESP2" "$P_ROOT2"; do
+      for _ in $(seq 1 20); do [ -b "$p" ] && break; sleep 0.5; done
+      [ -b "$p" ] || die "partition $p did not appear on $DISK2"
+    done
+    mdadm --create --run --metadata=1.2 --level=1 --raid-devices=2 /dev/md/opensphere-root "$P_ROOT" "$P_ROOT2"
+    P_ROOT="/dev/md/opensphere-root"
+    if [ -n "$P_DATA" ]; then
+      P_DATA2="$(part "$DISK2" 5)"
+      for _ in $(seq 1 20); do [ -b "$P_DATA2" ] && break; sleep 0.5; done
+      [ -b "$P_DATA2" ] || die "partition $P_DATA2 did not appear on $DISK2"
+      mdadm --create --run --metadata=1.2 --level=1 --raid-devices=2 /dev/md/opensphere-data "$P_DATA" "$P_DATA2"
+      P_DATA="/dev/md/opensphere-data"
+    fi
+  fi
+  if [ "$ENCRYPT_LUKS" = "1" ]; then
+    log "enabling LUKS2 root encryption (TPM2 auto-unlock enrolled when /dev/tpmrm0 present)"
+    RAW_LUKS_DEV="$P_ROOT"
+    cryptsetup luksFormat --type luks2 --batch-mode "$RAW_LUKS_DEV"
+    cryptsetup open "$RAW_LUKS_DEV" opensphere-root-crypt
+    [ -e /dev/tpmrm0 ] && command -v systemd-cryptenroll >/dev/null && systemd-cryptenroll --tpm2-device=auto "$RAW_LUKS_DEV" || true
+    P_ROOT="/dev/mapper/opensphere-root-crypt"
+  fi
+
+  log "formatting"
+  mkfs.vfat -F 32 -n OSPHERE-EFI "$P_ESP" >/dev/null
+  [ -n "$P_ESP2" ] && mkfs.vfat -F 32 -n OSPHERE-EFI2 "$P_ESP2" >/dev/null || true
+  mkfs.ext4 -F -q -L opensphere-root "$P_ROOT"
+  if [ -n "$P_DATA" ]; then
+    mkfs.ext4 -F -q -L opensphere-data "$P_DATA"
+  fi
+  log "copying system image ($(du -h "$SQUASHFS" | cut -f1) squashfs)"
+  mkdir -p "$TARGET"
+  mount "$P_ROOT" "$TARGET"
+  unsquashfs -f -q -n -d "$TARGET" "$SQUASHFS" >/dev/null
+  mkdir -p "$TARGET/boot/efi" "$TARGET/var/lib/opensphere-hostd" "$TARGET"/{proc,sys,dev,run,tmp}
+  chmod 1777 "$TARGET/tmp"
+  mount "$P_ESP" "$TARGET/boot/efi"
+  if [ -n "$P_DATA" ]; then
+    mount "$P_DATA" "$TARGET/var/lib/opensphere-hostd"
+  fi
+
+  ROOT_UUID="$(blkid -s UUID -o value "$P_ROOT")"
+  ESP_UUID="$(blkid -s UUID -o value "$P_ESP")"
+  cat > "$TARGET/etc/fstab" <<EOF
+UUID=${ROOT_UUID} /         ext4 errors=remount-ro 0 1
+UUID=${ESP_UUID}  /boot/efi vfat umask=0077        0 1
+EOF
+  if [ -n "$P_DATA" ]; then
+    DATA_UUID="$(blkid -s UUID -o value "$P_DATA")"
+    echo "UUID=${DATA_UUID} /var/lib/opensphere-hostd ext4 defaults 0 2" >> "$TARGET/etc/fstab"
+  fi
+fi
+
+if [ "$BOOT_LAYOUT" = "raid1" ]; then
+  mkdir -p "$TARGET/etc/mdadm"
+  mdadm --detail --scan > "$TARGET/etc/mdadm/mdadm.conf"
+fi
+if [ "$ENCRYPT_LUKS" = "1" ] && [ -n "$RAW_LUKS_DEV" ]; then
+  LUKS_UUID="$(blkid -s UUID -o value "$RAW_LUKS_DEV")"
+  echo "opensphere-root-crypt UUID=${LUKS_UUID} none luks,discard" > "$TARGET/etc/crypttab"
+fi
+: > "$TARGET/etc/machine-id"
+rm -f "$TARGET/var/lib/dbus/machine-id"; ln -s /etc/machine-id "$TARGET/var/lib/dbus/machine-id"   # unique per install
+rm -f "$TARGET/etc/opensphere/hostd.env" "$TARGET"/etc/ssh/ssh_host_*
+if [ "$KEEP_IDENTITY" = "1" ]; then
+  # seeded install: the installed host keeps the identity the seed gave the live system (SSH host keys are
+  # still regenerated per install)
+  [ -s /etc/opensphere/hostd.env ] && install -m 0600 /etc/opensphere/hostd.env "$TARGET/etc/opensphere/hostd.env"
+  [ -s /root/.ssh/authorized_keys ] && install -d -m 0700 "$TARGET/root/.ssh" && install -m 0600 /root/.ssh/authorized_keys "$TARGET/root/.ssh/authorized_keys"
+  sed -n '/^# opensphere-seed datastores/,$p' /etc/fstab >> "$TARGET/etc/fstab"
+  date -u +%FT%TZ > "$TARGET/etc/opensphere/installed-from-seed"
+  [ -s /etc/netplan/01-opensphere-seed.yaml ] && install -d -m 0755 "$TARGET/etc/netplan" && install -m 0600 /etc/netplan/01-opensphere-seed.yaml "$TARGET/etc/netplan/01-opensphere-seed.yaml"
+  log "kept the seed identity (hostd token, root keys, datastore mounts)"
+fi
+
+cat > "$TARGET/etc/default/grub" <<'EOF'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=3
+GRUB_DISTRIBUTOR="OpenSphere Hypervisor 3.0"
+GRUB_CMDLINE_LINUX_DEFAULT=""
+GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200n8"
+GRUB_TERMINAL="console serial"
+GRUB_SERIAL_COMMAND="serial --unit=0 --speed=115200"
+GRUB_DISABLE_OS_PROBER=true
+EOF
+
+log "installing GRUB (BIOS + UEFI)"
+for m in dev dev/pts proc sys run; do mount --bind "/$m" "$TARGET/$m"; done
+if [ "$BOOT_LAYOUT" = "raid1" ] || [ "$BOOT_LAYOUT" = "zfs-mirror" ] || [ "$ENCRYPT_LUKS" = "1" ]; then
+  log "updating initramfs with RAID/LUKS/ZFS boot configuration"
+  chroot "$TARGET" update-initramfs -u -k all
+fi
+case "$(uname -m)" in
+  x86_64)
+    chroot "$TARGET" grub-install --target=i386-pc "$DISK"
+    [ -n "$DISK2" ] && chroot "$TARGET" grub-install --target=i386-pc "$DISK2" || true
+    # --uefi-secure-boot installs shim + Canonical-signed GRUB when shim-signed is present (Secure Boot hosts)
+    SB_FLAG=""; [ -e "$TARGET/usr/lib/shim/shimx64.efi.signed.latest" ] || [ -e "$TARGET/usr/lib/shim/shimx64.efi.signed" ] && SB_FLAG="--uefi-secure-boot"
+    chroot "$TARGET" grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+      --bootloader-id=opensphere --removable --no-nvram $SB_FLAG
+    # With --removable, Ubuntu's grub-install picks the *CD* image (gcdx64: searches /.disk/info) for
+    # the fallback path. Swap in the disk image, which loads its config from its embedded prefix
+    # /EFI/ubuntu on the ESP it booted from, and put the root-finding stub there too.
+    SIGNED_HD="$TARGET/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
+    if [ -n "$SB_FLAG" ] && [ -f "$SIGNED_HD" ]; then
+      install -m 0644 "$SIGNED_HD" "$TARGET/boot/efi/EFI/BOOT/grubx64.efi"
+      install -d "$TARGET/boot/efi/EFI/ubuntu"
+      install -m 0644 "$TARGET/boot/efi/EFI/BOOT/grub.cfg" "$TARGET/boot/efi/EFI/ubuntu/grub.cfg"
+    fi ;;
+  aarch64)
+    sed -i 's/console=ttyS0,115200n8/console=ttyAMA0,115200n8/; s/^GRUB_TERMINAL=.*/GRUB_TERMINAL=console/; /^GRUB_SERIAL_COMMAND/d' \
+      "$TARGET/etc/default/grub"
+    SB_FLAG=""; [ -e "$TARGET/usr/lib/shim/shimaa64.efi.signed.latest" ] || [ -e "$TARGET/usr/lib/shim/shimaa64.efi.signed" ] && SB_FLAG="--uefi-secure-boot"
+    chroot "$TARGET" grub-install --target=arm64-efi --efi-directory=/boot/efi \
+      --bootloader-id=opensphere --removable --no-nvram $SB_FLAG
+    # same CD-image swap as x86_64: the disk image (grubaa64, prefix /EFI/ubuntu) behind shim
+    SIGNED_HD="$TARGET/usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed"
+    if [ -n "$SB_FLAG" ] && [ -f "$SIGNED_HD" ]; then
+      install -m 0644 "$SIGNED_HD" "$TARGET/boot/efi/EFI/BOOT/grubaa64.efi"
+      install -d "$TARGET/boot/efi/EFI/ubuntu"
+      install -m 0644 "$TARGET/boot/efi/EFI/BOOT/grub.cfg" "$TARGET/boot/efi/EFI/ubuntu/grub.cfg"
+    fi ;;
+  *) die "unsupported architecture $(uname -m)" ;;
+esac
+chroot "$TARGET" grub-mkconfig -o /boot/grub/grub.cfg
+if [ -n "$P_ESP2" ]; then
+  mkdir -p /mnt/opensphere-esp2
+  mount "$P_ESP2" /mnt/opensphere-esp2
+  rsync -a --delete "$TARGET/boot/efi/" /mnt/opensphere-esp2/
+  umount /mnt/opensphere-esp2
+fi
+sync
+for m in run sys proc dev/pts dev; do umount -lf "$TARGET/$m"; done
+umount "$TARGET/boot/efi"
+if [ "$BOOT_LAYOUT" = "zfs-mirror" ]; then
+  zfs unmount -a 2>/dev/null || true
+  zpool export rpool
+else
+  [ -n "$P_DATA" ] && umount "$TARGET/var/lib/opensphere-hostd" || true
+  umount "$TARGET"
+fi
+log "installed to $DISK (root UUID ${ROOT_UUID}). Remove the install media and reboot."
+echo "OPENSPHERE_INSTALL_COMPLETE disk=$DISK root_uuid=$ROOT_UUID" > /dev/console 2>/dev/null || true

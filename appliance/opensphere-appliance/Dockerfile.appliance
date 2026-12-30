@@ -1,0 +1,36 @@
+# OpenSphere Control Plane Appliance (`opensphere-appliance`)
+# Clean-room MIT replacement for vCenter Server Appliance (VCSA / Vcenter.iso).
+# Single self-contained image shipping OpenSphere v3 UI, OIDC/WebAuthn SSO,
+# OpenCA X.509v3 PKI, OpenDRS/HA, OpenSDN DFW, MCP AI Server & ZRLE HTML5 Console.
+FROM oven/bun:1.3 AS builder
+WORKDIR /build
+COPY package.json package-lock.json tsconfig.json ./
+COPY packages ./packages
+COPY apps ./apps
+COPY skills ./skills
+COPY scripts ./scripts
+RUN bun install && bun run build:web && bun scripts/embed-vfs.mjs \
+    && bun build --compile --format=esm scripts/bin-server.ts --outfile /out/opensphere-server
+
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system opensphere \
+    && useradd --system --gid opensphere --home-dir /var/lib/opensphere --shell /usr/sbin/nologin opensphere \
+    && install -d -m 0750 -o opensphere -g opensphere /var/lib/opensphere
+
+COPY --from=builder --chmod=0755 /out/opensphere-server /usr/bin/opensphere-server
+
+ENV OPENSPHERE_HOST=0.0.0.0
+ENV OPENSPHERE_PORT=8443
+ENV OPENSPHERE_DATA_DIR=/var/lib/opensphere
+ENV OPENSPHERE_ENABLE_LIVE_DRIVERS=1
+
+USER opensphere
+VOLUME ["/var/lib/opensphere"]
+EXPOSE 8443
+
+ENTRYPOINT ["/usr/bin/opensphere-server"]

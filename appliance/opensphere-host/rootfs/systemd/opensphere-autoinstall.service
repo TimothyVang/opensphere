@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenSphere unattended install (opensphere.autoinstall=<disk>)
+After=systemd-udev-settle.service local-fs.target
+ConditionKernelCommandLine=opensphere.autoinstall
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+ExecStart=/usr/local/sbin/opensphere-install --from-cmdline
+ExecStartPost=/usr/bin/systemctl --no-block poweroff
+
+[Install]
+WantedBy=multi-user.target

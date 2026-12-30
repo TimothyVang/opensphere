@@ -1,0 +1,19 @@
+#!/bin/bash
+# Mount this host's network datastores (fstab entries marked _netdev, e.g. from the provisioning seed's
+# `fstab` fragment) before opensphere-hostd starts. Retries for up to ~2 minutes while the network and the
+# storage server come up; never blocks boot forever (hostd reports a missing datastore on its own).
+set -u
+targets="$(awk '$1 !~ /^#/ && $4 ~ /_netdev/ {print $2}' /etc/fstab)"
+[ -n "$targets" ] || exit 0
+for t in $targets; do mkdir -p "$t"; done
+for _ in $(seq 1 60); do
+  missing=0
+  for t in $targets; do
+    # bounded: an unanswered NFS mount would otherwise block until systemd kills the unit
+    mountpoint -q "$t" || timeout 20 mount "$t" 2>/dev/null || missing=1
+  done
+  [ "$missing" = 0 ] && { echo "opensphere-datastores: mounted $targets"; exit 0; }
+  sleep 2
+done
+echo "opensphere-datastores: some datastores did not mount: $(for t in $targets; do mountpoint -q "$t" || printf '%s ' "$t"; done)" >&2
+exit 0

@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenSphere Direct Console UI (tty1)
+After=opensphere-hostd.service
+ConditionKernelCommandLine=!opensphere.installer
+ConditionKernelCommandLine=!opensphere.autoinstall
+
+[Service]
+Type=simple
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+WorkingDirectory=/opt/opensphere
+EnvironmentFile=-/etc/opensphere/hostd.env
+ExecStart=/opt/opensphere/node_modules/.bin/tsx apps/hostd/src/dcui.ts
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

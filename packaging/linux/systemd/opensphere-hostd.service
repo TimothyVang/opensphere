@@ -1,0 +1,23 @@
+[Unit]
+Description=OpenSphere Bare-Metal Hypervisor Host Daemon (KVM / OVS / nftables / ZFS)
+Documentation=https://github.com/TimothyVang/opensphere
+After=network-online.target libvirtd.service openvswitch-switch.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+StateDirectory=opensphere-hostd
+ConfigurationDirectory=opensphere
+Environment=OPENSPHERE_HOSTD_HOST=0.0.0.0
+Environment=OPENSPHERE_HOSTD_PORT=8444
+EnvironmentFile=-/etc/opensphere/hostd.env
+ExecStart=/usr/bin/opensphere-hostd
+Restart=always
+RestartSec=2
+LimitNOFILE=131072
+LimitMEMLOCK=infinity
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target

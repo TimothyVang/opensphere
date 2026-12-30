@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenSphere interactive disk installer (tty1)
+After=systemd-udev-settle.service local-fs.target
+ConditionKernelCommandLine=opensphere.installer
+
+[Service]
+Type=oneshot
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+ExecStart=/usr/local/sbin/opensphere-install --interactive
+
+[Install]
+WantedBy=multi-user.target

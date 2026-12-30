@@ -1,0 +1,6 @@
+# Scripts and units run on Linux hosts / inside the ISO: never check them out with CRLF.
+*.sh text eol=lf
+*.service text eol=lf
+appliance/opensphere-host/rootfs/opensphere-* text eol=lf
+appliance/lab/Dockerfile.lab text eol=lf
+
