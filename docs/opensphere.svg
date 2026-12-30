@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1080 224" width="1080" height="224" role="img" aria-labelledby="title desc">
+  <title id="title">OpenSphere</title>
+  <desc id="desc">Multi-hypervisor control plane. Three virtual machines sit above a shared stack of infrastructure.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2="0.3">
+      <stop stop-color="#0e1419"/><stop offset="1" stop-color="#101e24"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#1ed6b5" stop-opacity=".19"/><stop offset="1" stop-color="#1ed6b5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="deck" x2="0.8" y2="1">
+      <stop stop-color="#20323b"/><stop offset="1" stop-color="#122227"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".2" y2="1">
+      <stop stop-color="#7bf9db"/><stop offset="1" stop-color="#1ed6b5"/>
+    </linearGradient>
+    <pattern id="grid" width="80" height="40" patternUnits="userSpaceOnUse" x="826" y="6">
+      <path d="M0 0 80 40M0 40 80 0" stroke="#84b7b8" stroke-opacity=".13" stroke-width=".8"/>
+      <circle r="1.5" cx="40" cy="20" fill="#79a7a9" fill-opacity=".5"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop offset=".36"/><stop offset=".68" stop-color="white"/>
+    </linearGradient>
+    <mask id="right"><rect width="1080" height="224" fill="url(#fade)"/></mask>
+    <g id="host" stroke-linejoin="round">
+      <path d="M-120 0 0 60 120 0V13L0 73-120 13Z" fill="#0b1217" stroke="#60848b"/>
+      <path d="M0 60 120 0V13L0 73Z" fill="#153339" stroke="#60848b"/>
+      <path d="M-120 0 0-60 120 0 0 60Z" fill="url(#deck)" stroke="#91b1b7"/>
+      <path d="M-108 13l10 5m5 2.5 5 2.5" stroke="#31f3c7" stroke-width="2.5"/>
+      <path d="M-43 45l32 16m24 0 94-47" stroke="#46727a" stroke-width="2.5"/>
+    </g>
+    <g id="guest" stroke-linejoin="round" stroke-width="1.2">
+      <path d="M-34 0 0 17 34 0V30L0 47-34 30Z" fill="#127b70" stroke="#71f9da"/>
+      <path d="M0 17 34 0V30L0 47Z" fill="#10504e" stroke="#71f9da"/>
+      <path d="M-34 0 0-17 34 0 0 17Z" fill="url(#glass)" stroke="#b6ffec"/>
+      <path d="M-27 25l8 4" stroke="#adffeb" stroke-width="2.5"/>
+    </g>
+  </defs>
+  <rect width="1080" height="224" rx="12" fill="url(#sky)"/>
+  <rect width="1080" height="224" rx="12" fill="url(#grid)" mask="url(#right)"/>
+  <ellipse cx="826" cy="112" rx="250" ry="140" fill="url(#glow)"/>
+  <g transform="translate(826 106)">
+    <path d="M-80 20-160 60H-212L-282 95M-80-20-160-60H-212L-322-115M80-20 240-100M80 20 240 100" stroke="#1ed6b5" opacity=".68" fill="none"/>
+    <g fill="#5ce8cb"><circle cx="-212" cy="60" r="3"/><circle cx="-212" cy="-60" r="3"/><circle cx="200" cy="-80" r="3"/><circle cx="200" cy="80" r="3"/></g>
+    <use xlink:href="#host" y="26"/>
+    <use xlink:href="#host"/>
+    <path d="M-79 0 0-39 79 0 0 39Z" fill="#1ed6b5" fill-opacity=".09" stroke="#1ed6b5" stroke-dasharray="4 4"/>
+    <use xlink:href="#guest" y="-72"/>
+    <use xlink:href="#guest" x="-44" y="-50"/>
+    <use xlink:href="#guest" y="-28"/>
+  </g>
+  <g transform="translate(36 45) scale(2.2)" fill="#1ed6b5">
+    <path d="M10.63 17.2A15 15 0 0 1 37.37 17.2ZM9.44 20.4H23.3L20.5 27.6H9.44A15 15 0 0 1 9.44 20.4ZM26.9 20.4H38.56A15 15 0 0 1 38.56 27.6H24.1ZM37.37 30.8A15 15 0 0 1 10.63 30.8Z"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="141" y="119" font-size="68" font-weight="700" letter-spacing="-3" fill="#f2f7fa">OpenSphere</text>
+    <text x="57" y="169" font-size="28" letter-spacing=".3" fill="#b8cbd1">Multi-hypervisor control plane</text>
+  </g>
+</svg>
