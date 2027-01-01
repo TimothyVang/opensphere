@@ -15,7 +15,7 @@ import { SsoService, hasRole, audienceAllows, OAuthTokenError, type AuthPrincipa
 import { PkiService } from "./sso/pki.js";
 import { getHttp01ChallengeResponse, registerTlsReloader } from "./sso/acme.js";
 import { FleetEngine, type ConsoleBackend, type PowerAction } from "./virtualization/engine.js";
-import { ClusterScheduler } from "./virtualization/scheduler.js";
+import { ClusterScheduler, type DrsRecommendation } from "./virtualization/scheduler.js";
 import { startOpenDrsLoop } from "./virtualization/drs-loop.js";
 import { SdnAndDataProtection } from "./virtualization/sdn.js";
 import { tryHandleVapiCompat } from "./virtualization/vapi-compat.js";
@@ -1401,6 +1401,14 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         if (clusterDrs[2] === "/rebalance" && req.method === "POST") {
           const p = requireAuth(req, res, "Operator", clientIp);
           if (!p) return;
+          const reviewed = (await readBody(req)).expected_moves;
+          if (reviewed !== undefined) {
+            if (!Array.isArray(reviewed)) return sendProblem(res, 400, "Invalid rebalance request", "expected_moves must be a list of { vm_id, from_host_id, to_host_id }.", "invalid_request");
+            const plan = (moves: ReadonlyArray<Partial<DrsRecommendation> | null>) => JSON.stringify(moves.map((m) => [m?.vm_id, m?.from_host_id, m?.to_host_id]));
+            if (plan(reviewed) !== plan(scheduler.analyzeCluster(clusterId).recommendations)) {
+              return sendProblem(res, 409, "Rebalance plan changed", "The recommended moves changed since you reviewed them. No VM was moved. Review the new moves.", "plan_changed");
+            }
+          }
           return sendJson(res, 200, scheduler.executeDrsRebalance(clusterId, p.username));
         }
       }

@@ -45,6 +45,9 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
   const [retentionCount, setRetentionCount] = useState("3");
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The moves on screen for review, kept as shown so the server can refuse a plan that changed since. */
+  const [review, setReview] = useState<Array<Record<string, unknown>> | null>(null);
+  const [rebalancing, setRebalancing] = useState(false);
 
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 
@@ -64,14 +67,28 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
   }
 
   useEffect(() => {
+    setReview(null);
     load().finally(() => setLoaded(true));
   }, [selectedCluster, token]);
 
-  async function runDrs() {
-    const r = await fetch(`/api/v1/clusters/${encodeURIComponent(selectedCluster)}/drs/rebalance`, { method: "POST", headers, body: "{}" }).then((x) => x.json());
-    setNotice(`OpenDRS executed ${r.migrations_executed} live vMotion migration(s).`);
-    await load();
-    onRefresh();
+  async function runDrs(moves: Array<Record<string, unknown>>) {
+    setRebalancing(true);
+    try {
+      const res = await fetch(`/api/v1/clusters/${encodeURIComponent(selectedCluster)}/drs/rebalance`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ expected_moves: moves.map(({ vm_id, from_host_id, to_host_id }) => ({ vm_id, from_host_id, to_host_id })) }),
+      });
+      const r = (await res.json().catch(() => ({}))) as { migrations_executed?: number; detail?: string };
+      setNotice(res.ok ? `OpenDRS executed ${r.migrations_executed} live vMotion migration(s).` : `Error: ${r.detail || res.statusText}`);
+      await load();
+      onRefresh();
+    } catch {
+      setNotice("Error: lost contact with the server. Check where the VMs are running before trying again.");
+    } finally {
+      setReview(null);
+      setRebalancing(false);
+    }
   }
 
   async function triggerHa(hostId: string) {
@@ -182,11 +199,29 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           {hosts.some((h) => h.cluster_id === selectedCluster && h.driver === "esxi-bridge") ? (
             <span className="badge neutral" title="vCenter runs DRS and HA for the hosts it manages">DRS / HA managed by vCenter</span>
           ) : (
-            <button className="btn primary" onClick={runDrs} disabled={recs.length === 0}>
-              <Zap size={13} /> Execute DRS Rebalance
+            <button className="btn primary" aria-expanded={review !== null} onClick={() => setReview(review ? null : recs)} disabled={recs.length === 0 || rebalancing}>
+              <Zap size={13} /> Review moves
             </button>
           )}
         </div>
+
+        {review && (
+          <section aria-label="Rebalance plan" style={{ background: "var(--bg-canvas)", padding: 12, borderRadius: 6, fontSize: 12.5, display: "flex", flexDirection: "column", gap: 10 }}>
+            <strong>
+              {review.length === 1 ? "1 VM" : `${review.length} VMs`} will be live-migrated in {String(clusters.find((c) => c.id === selectedCluster)?.name ?? selectedCluster)}
+            </strong>
+            {review.map((r) => (
+              <div key={String(r.vm_id)}>
+                <div className="mono" style={{ overflowWrap: "anywhere" }}><strong>{String(r.vm_name)}</strong>: {String(r.from_host_name)} → {String(r.to_host_name)}</div>
+                <div style={{ color: "var(--fg-muted)" }}>{String(r.reason)}</div>
+              </div>
+            ))}
+            <div className="row">
+              <button className="btn primary" disabled={rebalancing} onClick={() => void runDrs(review)}>{rebalancing ? "Migrating…" : review.length === 1 ? "Migrate 1 VM" : `Migrate ${review.length} VMs`}</button>
+              <button className="btn" disabled={rebalancing} onClick={() => setReview(null)}>Cancel</button>
+            </div>
+          </section>
+        )}
 
         <table className="table stack">
           <thead><tr><th>Host</th><th>Driver</th><th>VMs</th><th>Allocated vCPU</th><th>Allocated RAM</th><th>Score</th><th>HA</th></tr></thead>
@@ -209,10 +244,11 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
                     {h.driver === "esxi-bridge" ? (
                       <span className="badge neutral">vSphere HA</span>
                     ) : failed ? (
-                      <button className="btn primary" onClick={() => recoverHost(String(h.id))}><RefreshCw size={12} /> Recover Host</button>
+                      <button className="btn primary" aria-label={`Recover Host ${String(h.name)}`} onClick={() => recoverHost(String(h.id))}><RefreshCw size={12} /> Recover Host</button>
                     ) : (
                       <button
                         className="btn danger"
+                        aria-label={`HA Failover ${String(h.name)}`}
                         title="Mark this host failed and live-migrate its VMs to the healthiest host in the cluster"
                         onClick={() => window.confirm(`Fail over ${String(h.name)}? Its VMs will be live-migrated to other hosts.`) && triggerHa(String(h.id))}
                       >
@@ -225,17 +261,6 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
             })}
           </tbody>
         </table>
-
-        {recs.length > 0 && (
-          <div style={{ background: "var(--bg-canvas)", padding: 10, borderRadius: 6, fontSize: 12.5 }}>
-            <strong>Pending OpenDRS Recommendations:</strong>
-            {recs.map((r, i) => (
-              <div key={i} className="mono" style={{ marginTop: 4 }}>
-                vMotion {String(r.vm_name)}: {String(r.from_host_name)} -&gt; {String(r.to_host_name)} ({String(r.reason)})
-              </div>
-            ))}
-          </div>
-        )}
 
         <div className="row" style={{ fontSize: 12, color: "var(--fg-muted)", gap: "4px 20px" }}>
           <span>Resource Pools: {pools.map((p) => String(p.name)).join(", ") || "None"}</span>
@@ -364,6 +389,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
                   <td>
                     <button
                       className="btn"
+                      aria-label={`Restore Clone of ${String(b.vm_name)}`}
                       onClick={async () => {
                         const r = await fetch(`/api/v1/backups/${encodeURIComponent(String(b.id))}/restore`, {
                           method: "POST",

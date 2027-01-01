@@ -649,8 +649,14 @@ export function MonitoringPerfView({
           <div className="row">
             <AlertTriangle size={16} style={{ color: redAlarmCount > 0 ? "var(--status-err)" : "var(--status-warn)" }} />
             <strong>Triggered Alarms</strong>
-            <span className={`badge ${redAlarmCount > 0 ? "err" : "neutral"}`}>{redAlarmCount} Critical</span>
-            <span className={`badge ${yellowAlarmCount > 0 ? "warn" : "neutral"}`}>{yellowAlarmCount} Warning</span>
+            {vcenterHosts.length === 0 ? (
+              <span className="badge warn">Alarm monitoring not configured</span>
+            ) : (
+              <>
+                <span className={`badge ${redAlarmCount > 0 ? "err" : "neutral"}`}>{redAlarmCount} Critical</span>
+                <span className={`badge ${yellowAlarmCount > 0 ? "warn" : "neutral"}`}>{yellowAlarmCount} Warning</span>
+              </>
+            )}
           </div>
 
           <div className="row">
@@ -962,7 +968,7 @@ export function MonitoringPerfView({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: feedTab === "split" ? "repeat(auto-fit, minmax(380px, 1fr))" : "1fr",
+            gridTemplateColumns: feedTab === "split" ? "repeat(auto-fit, minmax(min(100%, 380px), 1fr))" : "minmax(0, 1fr)",
             gap: 14,
             alignItems: "start",
           }}

@@ -192,7 +192,14 @@ test("OpenSphere v3.0 Core Control Plane (SSO/PKCE/Revocation, MCP v3, OpenDRS/H
     // 5. OpenDRS Rebalance + OpenHA Failover & Recovery
     const drsBefore = await sdk.request<{ recommendations: unknown[] }>("/api/v1/clusters/cls-prod/drs");
     assert.ok(drsBefore.recommendations.length >= 1);
-    const drsExec = await sdk.request<{ migrations_executed: number }>("/api/v1/clusters/cls-prod/drs/rebalance", { method: "POST", body: "{}" });
+    const staleDrs = await fetch(`${baseUrl}/api/v1/clusters/cls-prod/drs/rebalance`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tokData.access_token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ expected_moves: [] }),
+    });
+    assert.equal(staleDrs.status, 409, "a plan that differs from the reviewed one must not run");
+    assert.deepEqual((await sdk.request<{ recommendations: unknown[] }>("/api/v1/clusters/cls-prod/drs")).recommendations, drsBefore.recommendations);
+    const drsExec = await sdk.request<{ migrations_executed: number }>("/api/v1/clusters/cls-prod/drs/rebalance", { method: "POST", body: JSON.stringify({ expected_moves: drsBefore.recommendations }) });
     assert.ok(drsExec.migrations_executed >= 1);
     const haRes = await sdk.request<{ failed_over: unknown[] }>("/api/v1/hosts/host-01/failover-ha", { method: "POST", body: "{}" });
     assert.ok(haRes.failed_over.length >= 1);

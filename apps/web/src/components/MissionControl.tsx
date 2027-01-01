@@ -14,7 +14,7 @@ type Control = { action: "approve" | "cancel"; mission_id: string } | { action: 
 /** The server asks for the password again before any of these, because they let work run. */
 const CONFIRMED: Readonly<Partial<Record<Control["action"], { title: string; detail: string; submit: string }>>> = {
   approve: { title: "Approve this mission", detail: "Its steps start on the listed VMs right away.", submit: "Approve mission" },
-  resume: { title: "Resume the fleet", detail: "Approved work can start again on every VM that is not held.", submit: "Resume fleet" },
+  resume: { title: "Resume dispatch", detail: "Approved work can start again on every VM that is not held.", submit: "Resume dispatch" },
   release: { title: "Resume work on this VM", detail: "New mission work can start on it.", submit: "Resume VM" },
   resolve: { title: "Release this VM", detail: "Queued work can start on it right away. Check the VM on its hypervisor first.", submit: "Release VM" },
 };
@@ -266,7 +266,7 @@ export function MissionControl({ token, vms, hosts, isAdmin, onConsole, onAskAi 
             <button type="button" className="btn" onClick={askAi}><Bot size={14} aria-hidden="true" /> Ask AI</button>
             {isAdmin && <button type="button" className="btn" disabled={locked} onClick={() => control({ action: status?.paused ? "resume" : "pause" })}>
               {status?.paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
-              {busy === "pause" ? "Pausing…" : busy === "resume" ? "Resuming…" : status?.paused ? "Resume fleet" : "Pause all"}
+              {busy === "pause" ? "Pausing…" : busy === "resume" ? "Resuming…" : status?.paused ? "Resume dispatch" : "Pause dispatch"}
             </button>}
           </div>
         </div>
@@ -280,7 +280,7 @@ export function MissionControl({ token, vms, hosts, isAdmin, onConsole, onAskAi 
           <div className="mission-name"><span className={statusError || status?.paused ? "badge warn" : status ? "badge ok" : "badge neutral"}>
             {statusError ? "Status unavailable" : status?.paused ? "Dispatch paused" : status ? "Dispatch enabled" : "Checking dispatch"}
           </span>{status && <span className="mission-muted">{status.paused ? "New mission work and agent changes are paused. In-flight work may finish." : `${heldIds.size} VM ${heldIds.size === 1 ? "hold" : "holds"} · ${runningIds.size} running`}</span>}</div>
-          <span className="mission-muted">Ask AI shares selected VM names and IDs with your assistant.</span>
+          <span className="mission-muted">{isAdmin && !status?.paused && "Pausing dispatch stops new mission work. VMs keep running. "}Ask AI shares selected VM names and IDs with your assistant.</span>
         </div>
       </header>
       {statusError && <div className="mission-note mission-split" role="alert"><span>{statusError} {status && "Showing the last known status."}</span><button type="button" className="btn" onClick={() => void refresh()}><RefreshCw size={14} aria-hidden="true" /> Retry status</button></div>}

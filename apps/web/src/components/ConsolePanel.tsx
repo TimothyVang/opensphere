@@ -81,6 +81,7 @@ function formatBytes(bytes: number): string {
 export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<OpenConsoleInstance | null>(null);
+  const actualSizeRef = useRef<HTMLButtonElement | null>(null);
   const [state, setState] = useState<ConsoleState>("disconnected");
   const [stats, setStats] = useState<ConsoleStats | null>(null);
   const [encodingMode, setEncodingMode] = useState<EncodingMode>("auto");
@@ -150,6 +151,7 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
         enableMouse: !(viewOnly || data.view_only),
         preferredEncodings: ENCODING_PRESETS[mode],
         mapKey: (key) => translateKeyboardLayoutText(key, keyboardLayoutRef.current),
+        onReleaseKeyboard: () => (hostRef.current?.tabIndex === 0 ? hostRef.current : actualSizeRef.current)?.focus(),
         onStateChange: (s, detail) => {
           setState(s);
           if (s === "error" && detail) setError(detail);
@@ -314,6 +316,7 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
             <option value="raw">Raw</option>
           </select>
           <button
+            ref={actualSizeRef}
             className="btn"
             aria-pressed={actualSize}
             onClick={() => setActualSize((v) => !v)}
@@ -366,11 +369,12 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
       {error && <div className="badge err" style={{ borderRadius: 6, padding: "6px 10px" }}>{error}</div>}
       {isoNotice && <div className="badge ok mono" style={{ padding: "5px 10px" }}>{isoNotice}</div>}
 
-      {actualSize && (
+      {(actualSize || !viewOnly) && (
         <p className="os-console-pan-hint">
-          {viewOnly || window.matchMedia("(pointer: coarse)").matches
+          {!viewOnly && "Press Ctrl+Alt+Shift to take the keyboard back from the VM. "}
+          {actualSize && (viewOnly || window.matchMedia("(pointer: coarse)").matches
             ? "Scroll or swipe to see the rest of the desktop."
-            : "Swipe sideways, hold Shift and scroll, or use the scrollbars to see the rest of the desktop. Plain scrolling goes to the VM."}
+            : "Then use the arrow keys to see the rest of the desktop, or swipe sideways, hold Shift and scroll, or use the scrollbars. Plain scrolling goes to the VM.")}
         </p>
       )}
       {/* Fill the viewport below the toolbar so a real guest desktop (often 1080p+) is shown at a usable size. */}
@@ -378,7 +382,7 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
         className={`os-console-viewport ${actualSize ? "actual-size" : ""} ${viewOnly ? "view-only" : ""}`}
         style={{ "--guest-ratio": stats && stats.height > 0 ? `${stats.width} / ${stats.height}` : "4 / 3" } as React.CSSProperties}
       >
-        <div ref={hostRef} className="os-console-mount" />
+        <div ref={hostRef} className="os-console-mount" role="region" aria-label={`Screen of ${vm.name}`} tabIndex={actualSize ? 0 : undefined} />
       </div>
 
       <form className="row os-console-command" onSubmit={handleSendCmd}>

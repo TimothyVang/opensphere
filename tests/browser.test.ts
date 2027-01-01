@@ -198,8 +198,10 @@ test("MCP browser tools drive a real Chrome: open, observe, fill, select, check,
     }
     await app.close();
     site.close();
+    const exited = new Promise((r) => chrome.proc.once("exit", r));
     chrome.proc.kill();
-    await new Promise((r) => setTimeout(r, 500));
-    fs.rmSync(chrome.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await exited;
+    // Chrome's helper processes let go of the profile a moment after the main process exits.
+    await fs.promises.rm(chrome.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });

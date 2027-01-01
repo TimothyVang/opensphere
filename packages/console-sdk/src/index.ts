@@ -62,6 +62,8 @@ export interface OpenConsoleOptions {
   enableMouse?: boolean;
   /** Map printable keyboard input before it is converted to an RFB keysym. */
   mapKey?: (key: string, event: KeyboardEvent) => string;
+  /** The user pressed and released Ctrl+Alt+Shift to leave the guest: move focus out of the canvas. */
+  onReleaseKeyboard?: () => void;
   preferredEncodings?: number[];
   onStateChange?: (state: ConsoleState, detail?: string) => void;
   onStats?: (stats: ConsoleStats) => void;
@@ -129,12 +131,16 @@ export class OpenConsoleInstance {
     let shiftHeld = false;
     const synthesizedShift = new Set<number>();
     const pressedKeys = new Map<string, number>();
+    // Ctrl+Alt+Shift pressed and let go with no other key leaves the guest. Combinations such as Ctrl+Alt+Shift+F1 still reach it.
+    let releaseArmed = false;
     const keysymFor = (e: KeyboardEvent): number | null => {
       const key = e.key.length === 1 && options.mapKey ? options.mapKey(e.key, e) : e.key;
       return domEventToKeysym({ key, code: e.code });
     };
     this.boundKeyDown = (e) => {
       if (!this.opts.enableKeyboard) return;
+      const isModifier = e.key === "Control" || e.key === "Alt" || e.key === "Shift";
+      releaseArmed = isModifier && e.ctrlKey && e.altKey && e.shiftKey && !e.getModifierState("AltGraph");
       const identity = e.code || e.key;
       const ks = pressedKeys.get(identity) ?? keysymFor(e);
       if (ks === null) return;
@@ -157,6 +163,14 @@ export class OpenConsoleInstance {
       this.client.sendKey(ks, false);
       if (ks === 0xffe1 || ks === 0xffe2) shiftHeld = false;
       if (synthesizedShift.delete(ks)) this.client.sendKey(KEYSYM_SHIFT_L, false);
+      if (releaseArmed && options.onReleaseKeyboard) {
+        releaseArmed = false;
+        // The other keyups go to whatever takes focus next, so the guest gets them now.
+        for (const held of pressedKeys.values()) this.client.sendKey(held, false);
+        pressedKeys.clear();
+        shiftHeld = false;
+        options.onReleaseKeyboard();
+      }
     };
     this.boundMouseMove = (e) => this.handlePointer(e);
     this.boundMouseDown = (e) => {

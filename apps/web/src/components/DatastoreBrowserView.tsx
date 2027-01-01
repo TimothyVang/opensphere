@@ -20,6 +20,7 @@ export interface DatastoreBrowserViewProps {
   isAdmin: boolean;
   onRefresh: () => void;
   onPickIso?: (dsPath: string) => void;
+  onEnroll?: () => void;
 }
 
 interface BrowseEntry {
@@ -60,6 +61,7 @@ export function DatastoreBrowserView({
   isAdmin,
   onRefresh,
   onPickIso,
+  onEnroll,
 }: DatastoreBrowserViewProps) {
   const esxiHosts = useMemo(
     () => hosts.filter((h) => String(h.driver) === "esxi-bridge"),
@@ -349,6 +351,12 @@ export function DatastoreBrowserView({
             </button>
           </div>
         </div>
+        {esxiHosts.length === 0 && (
+          <div className="row" style={{ color: "var(--fg-muted)", fontSize: 13 }}>
+            <span>Syncing storage and browsing files need an enrolled vCenter or ESXi host.</span>
+            {onEnroll && <button type="button" className="btn" onClick={onEnroll}>Enroll host</button>}
+          </div>
+        )}
 
         <table className="table stack">
           <thead>
@@ -433,6 +441,7 @@ export function DatastoreBrowserView({
                     <td>
                       <button
                         className="btn"
+                        aria-label={`Browse Files on ${String(ds.name)}`}
                         disabled={!canBrowse || busy}
                         onClick={() => openDatastoreInBrowser(ds)}
                       >

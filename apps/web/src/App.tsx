@@ -164,6 +164,17 @@ function preloadTabChunk(t: Tab): void {
 type Tab = "fleet" | "mission-control" | "console" | "storage" | "monitoring" | "drs-sdn" | "host-services" | "ai-mcp" | "content" | "sso" | "services" | "workflows";
 
 /** Views with their own button in the phone tab bar; every other view lives under More. */
+/** Workspace sections behind More on phones. */
+const MORE_SECTIONS: ReadonlyArray<readonly [Tab, string]> = [
+  ["storage", "Storage & Net"],
+  ["drs-sdn", "DRS / HA / SDN"],
+  ["host-services", "Host Services"],
+  ["ai-mcp", "AI & MCP"],
+  ["content", "Library"],
+  ["sso", "SSO & PKI"],
+  ["services", "vMon Health"],
+  ["workflows", "Workflows"],
+];
 const MOBILE_TABS: ReadonlySet<Tab> = new Set<Tab>(["fleet", "mission-control", "console", "monitoring"]);
 /** Views that act on the VM picked in the sidebar. */
 const PICKS_VM: ReadonlySet<Tab> = new Set<Tab>(["fleet", "console"]);
@@ -232,6 +243,7 @@ export function App() {
     const p = new URLSearchParams(window.location.search).get("tab") ?? "";
     return VALID_TABS[p] ?? "fleet";
   });
+  const currentMoreSection = MORE_SECTIONS.find(([id]) => id === tab)?.[1];
   const setTab = useCallback((next: Tab) => {
     preloadTabChunk(next);
     setMobileFleetPane("detail");
@@ -1711,6 +1723,7 @@ export function App() {
               networks={inv.networks}
               isAdmin={user.role === "Administrator"}
               onRefresh={refreshAll}
+              onEnroll={user.role === "Administrator" ? () => openEnroll("esxi-bridge") : undefined}
             />
           )}
 
@@ -1837,6 +1850,7 @@ export function App() {
                         <button
                           className="btn"
                           title="Run this service's health check again"
+                          aria-label={`Check now: ${String(s.name)}`}
                           onClick={() => apiPost(`/api/v1/services/${s.name}/restart`).then((r) => r && notify(`${s.name}: ${String(r.status)} (${String(r.detail ?? "")})`))}
                         >
                           <RefreshCw size={12} /> Check now
@@ -1940,19 +1954,11 @@ export function App() {
             style={{ width: "100%", borderRadius: "14px 14px 0 0", padding: "14px 14px calc(70px + env(safe-area-inset-bottom))", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}
             onClick={(e) => e.stopPropagation()}
           >
-            {([
-              ["storage", "Storage & Net"],
-              ["drs-sdn", "DRS / HA / SDN"],
-              ["host-services", "Host Services"],
-              ["ai-mcp", "AI & MCP"],
-              ["content", "Library"],
-              ["sso", "SSO & PKI"],
-              ["services", "vMon Health"],
-              ["workflows", "Workflows"],
-            ] as Array<[Tab, string]>).map(([id, label]) => (
+            {MORE_SECTIONS.map(([id, label]) => (
               <button
                 key={id}
                 type="button"
+                aria-current={tab === id ? "page" : undefined}
                 className={`btn ${tab === id ? "primary" : ""}`}
                 style={{ justifyContent: "center" }}
                 onClick={() => {
@@ -1967,7 +1973,7 @@ export function App() {
         </div>
       )}
       <nav className={canUseMissionControl ? "mobile-tabbar with-mission-control" : "mobile-tabbar"} aria-label="Mobile navigation">
-        <button type="button" className={`mobile-tab-btn ${tab === "fleet" && !assistOpen ? "active" : ""}`} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("fleet"); }}>
+        <button type="button" className={`mobile-tab-btn ${tab === "fleet" && !assistOpen ? "active" : ""}`} aria-current={tab === "fleet" && !assistOpen ? "page" : undefined} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("fleet"); }}>
           <Server size={17} aria-hidden="true" />
           <span>Fleet</span>
         </button>
@@ -1977,11 +1983,11 @@ export function App() {
             <span>Mission</span>
           </button>
         )}
-        <button type="button" className={`mobile-tab-btn ${tab === "console" && !assistOpen ? "active" : ""}`} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("console"); }}>
+        <button type="button" className={`mobile-tab-btn ${tab === "console" && !assistOpen ? "active" : ""}`} aria-current={tab === "console" && !assistOpen ? "page" : undefined} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("console"); }}>
           <Terminal size={17} aria-hidden="true" />
           <span>Console</span>
         </button>
-        <button type="button" className={`mobile-tab-btn ${tab === "monitoring" && !assistOpen ? "active" : ""}`} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("monitoring"); }}>
+        <button type="button" className={`mobile-tab-btn ${tab === "monitoring" && !assistOpen ? "active" : ""}`} aria-current={tab === "monitoring" && !assistOpen ? "page" : undefined} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("monitoring"); }}>
           <Bell size={17} aria-hidden="true" />
           <span>Events</span>
         </button>
@@ -1989,7 +1995,7 @@ export function App() {
           <Bot size={17} aria-hidden="true" />
           <span>Assistant</span>
         </button>
-        <button type="button" className={`mobile-tab-btn ${mobileMoreOpen || (!assistOpen && !MOBILE_TABS.has(tab)) ? "active" : ""}`} aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen((o) => !o)}>
+        <button type="button" className={`mobile-tab-btn ${mobileMoreOpen || (!assistOpen && !MOBILE_TABS.has(tab)) ? "active" : ""}`} aria-expanded={mobileMoreOpen} aria-label={currentMoreSection && !assistOpen ? `More sections, current: ${currentMoreSection}` : "More sections"} onClick={() => setMobileMoreOpen((o) => !o)}>
           <Menu size={17} aria-hidden="true" />
           <span>More</span>
         </button>

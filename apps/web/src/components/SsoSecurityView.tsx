@@ -323,14 +323,9 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
     setFedPreview({ idpName: String(idp.name), authorizeUrl: data.authorizeUrl, state: data.state });
   }
 
-  const copyIssuer = async (issuer: string) => {
-    try {
-      await navigator.clipboard.writeText(issuer);
-      setMsg("Issuer URL copied.");
-    } catch {
-      setMsg("The browser blocked copying. Select the issuer URL and copy it by hand.");
-    }
-  };
+  const [issuerCopied, setIssuerCopied] = useState<boolean | null>(null);
+  const copyIssuer = (issuer: string) =>
+    navigator.clipboard.writeText(issuer).then(() => setIssuerCopied(true), () => setIssuerCopied(false));
 
   const verifiedCount = Object.values(certVerifications).filter((v) => v.valid).length;
 
@@ -348,6 +343,9 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
             {typeof discovery?.issuer === "string" && (
               <button type="button" className="btn" onClick={() => void copyIssuer(String(discovery.issuer))}>Copy issuer</button>
             )}
+            <span role="status" style={{ fontSize: 12, color: issuerCopied === false ? "var(--status-err)" : "var(--status-ok)" }}>
+              {issuerCopied === null ? "" : issuerCopied ? "Copied" : "Copy blocked by the browser. Select the URL and copy it by hand."}
+            </span>
           </div>
           <div className="between" style={{ marginTop: 8 }}>
             <span className="mono" style={{ fontSize: 11, color: "var(--fg-muted)" }}>
