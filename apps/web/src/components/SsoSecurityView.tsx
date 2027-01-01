@@ -324,8 +324,15 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
   }
 
   const [issuerCopied, setIssuerCopied] = useState<boolean | null>(null);
-  const copyIssuer = (issuer: string) =>
-    navigator.clipboard.writeText(issuer).then(() => setIssuerCopied(true), () => setIssuerCopied(false));
+  const copyIssuer = async (issuer: string) => {
+    try {
+      // Browsers leave out the clipboard API on plain HTTP addresses other than localhost, so this can throw.
+      await navigator.clipboard.writeText(issuer);
+      setIssuerCopied(true);
+    } catch {
+      setIssuerCopied(false);
+    }
+  };
 
   const verifiedCount = Object.values(certVerifications).filter((v) => v.valid).length;
 

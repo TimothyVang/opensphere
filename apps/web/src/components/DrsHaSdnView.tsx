@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Copy,
@@ -24,7 +24,11 @@ interface Props {
 
 export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
   const [selectedCluster, setSelectedCluster] = useState(String(clusters[0]?.id || "cls-prod"));
-  const [drs, setDrs] = useState<Record<string, unknown> | null>(null);
+  /** The cluster on screen now; a slower answer for another cluster is dropped. */
+  const shownCluster = useRef(selectedCluster);
+  shownCluster.current = selectedCluster;
+  const [report, setReport] = useState<Record<string, unknown> | null>(null);
+  const drs = report?.cluster_id === selectedCluster ? report : null;
   const [pools, setPools] = useState<Array<Record<string, unknown>>>([]);
   const [affinity, setAffinity] = useState<Array<Record<string, unknown>>>([]);
   const [dfwRules, setDfwRules] = useState<Array<Record<string, unknown>>>([]);
@@ -59,7 +63,8 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
       fetch("/api/v1/firewall/rules", { headers }).then((r) => r.json()),
       fetch("/api/v1/backups", { headers }).then((r) => r.json()),
     ]);
-    setDrs(d);
+    if (selectedCluster !== shownCluster.current) return;
+    setReport(d);
     setPools(p.items || []);
     setAffinity(a.items || []);
     setDfwRules(f.items || []);
@@ -80,7 +85,14 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
         body: JSON.stringify({ expected_moves: moves.map(({ vm_id, from_host_id, to_host_id }) => ({ vm_id, from_host_id, to_host_id })) }),
       });
       const r = (await res.json().catch(() => ({}))) as { migrations_executed?: number; detail?: string };
-      setNotice(res.ok ? `OpenDRS executed ${r.migrations_executed} live vMotion migration(s).` : `Error: ${r.detail || res.statusText}`);
+      const done = r.migrations_executed === 1 ? "1 migration" : `${r.migrations_executed ?? 0} migrations`;
+      setNotice(
+        !res.ok
+          ? `Error: ${r.detail || res.statusText}`
+          : moves.every(isSimulated)
+            ? `Simulated ${done}. No real VM moved.`
+            : `Sent ${done} to the hypervisor. They may still be running; check each result in the task list.`,
+      );
       await load();
       onRefresh();
     } catch {
@@ -89,6 +101,10 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
       setReview(null);
       setRebalancing(false);
     }
+  }
+
+  function isSimulated(move: Record<string, unknown>): boolean {
+    return [move.from_host_id, move.to_host_id].every((id) => hosts.find((h) => h.id === id)?.driver === "simulator");
   }
 
   async function triggerHa(hostId: string) {
@@ -142,8 +158,12 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
 
   async function copyExport() {
     if (!compiledExport) return;
-    await navigator.clipboard?.writeText(compiledExport.content).catch(() => undefined);
-    setNotice(`Copied ${compiledExport.format} ruleset to clipboard.`);
+    try {
+      await navigator.clipboard.writeText(compiledExport.content);
+      setNotice(`Copied ${compiledExport.format} ruleset to clipboard.`);
+    } catch {
+      setNotice("Copy failed: the browser blocked it. Download the file instead.");
+    }
   }
 
   function downloadExport() {
@@ -187,14 +207,18 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           <div className="row">
             <Cpu size={16} />
             <strong>OpenDRS &amp; OpenHA Cluster Engine</strong>
-            <select aria-label="Cluster" className="select" value={selectedCluster} onChange={(e) => setSelectedCluster(e.target.value)}>
+            <select aria-label="Cluster" className="select" value={selectedCluster} disabled={rebalancing} onChange={(e) => setSelectedCluster(e.target.value)}>
               {clusters.map((c) => (
                 <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>
               ))}
             </select>
-            <span className={`badge ${drs?.balanced ? "ok" : "warn"}`}>
-              Imbalance: {String(drs?.imbalance_score ?? 0)}% · {drs?.balanced ? "Balanced" : `${recs.length} recommendation(s)`}
-            </span>
+            {drs ? (
+              <span className={`badge ${drs.balanced ? "ok" : "warn"}`}>
+                Imbalance: {String(drs.imbalance_score ?? 0)}% · {drs.balanced ? "Balanced" : `${recs.length} recommendation(s)`}
+              </span>
+            ) : (
+              <span className="badge neutral">Checking balance…</span>
+            )}
           </div>
           {hosts.some((h) => h.cluster_id === selectedCluster && h.driver === "esxi-bridge") ? (
             <span className="badge neutral" title="vCenter runs DRS and HA for the hosts it manages">DRS / HA managed by vCenter</span>
@@ -208,8 +232,9 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
         {review && (
           <section aria-label="Rebalance plan" style={{ background: "var(--bg-canvas)", padding: 12, borderRadius: 6, fontSize: 12.5, display: "flex", flexDirection: "column", gap: 10 }}>
             <strong>
-              {review.length === 1 ? "1 VM" : `${review.length} VMs`} will be live-migrated in {String(clusters.find((c) => c.id === selectedCluster)?.name ?? selectedCluster)}
+              {review.length === 1 ? "1 VM" : `${review.length} VMs`} will {review.every(isSimulated) ? "move in a simulation of" : "be migrated in"} {String(clusters.find((c) => c.id === selectedCluster)?.name ?? selectedCluster)}
             </strong>
+            {review.every(isSimulated) && <span style={{ color: "var(--fg-muted)" }}>These hosts are simulated. No real VM will move.</span>}
             {review.map((r) => (
               <div key={String(r.vm_id)}>
                 <div className="mono" style={{ overflowWrap: "anywhere" }}><strong>{String(r.vm_name)}</strong>: {String(r.from_host_name)} → {String(r.to_host_name)}</div>

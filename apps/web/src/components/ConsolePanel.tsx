@@ -79,6 +79,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
+  const touch = window.matchMedia("(pointer: coarse)").matches;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<OpenConsoleInstance | null>(null);
   const actualSizeRef = useRef<HTMLButtonElement | null>(null);
@@ -318,11 +319,10 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
           <button
             ref={actualSizeRef}
             className="btn"
-            aria-pressed={actualSize}
             onClick={() => setActualSize((v) => !v)}
             title={actualSize ? "Scale the guest screen to fit" : "Show the guest screen at its own size and scroll around it"}
           >
-            Actual size
+            {actualSize ? "Fit to screen" : "Actual size"}
           </button>
           <button className="btn" onClick={handleScreenshot} title="Save PNG screenshot" aria-label="Save screenshot">
             <Camera size={13} />
@@ -371,10 +371,10 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
 
       {(actualSize || !viewOnly) && (
         <p className="os-console-pan-hint">
-          {!viewOnly && "Press Ctrl+Alt+Shift to take the keyboard back from the VM. "}
-          {actualSize && (viewOnly || window.matchMedia("(pointer: coarse)").matches
-            ? "Scroll or swipe to see the rest of the desktop."
-            : "Then use the arrow keys to see the rest of the desktop, or swipe sideways, hold Shift and scroll, or use the scrollbars. Plain scrolling goes to the VM.")}
+          {actualSize && (viewOnly || touch) && "Swipe or scroll to see the rest of the desktop, or choose Fit to screen. "}
+          {!viewOnly && `${touch ? "With a keyboard, press" : "Press"} Ctrl+Alt+Shift to take the keyboard back from the VM. `}
+          {actualSize && !viewOnly && !touch &&
+            "Then use the arrow keys to see the rest of the desktop, or swipe sideways, hold Shift and scroll, or use the scrollbars. Plain scrolling goes to the VM."}
         </p>
       )}
       {/* Fill the viewport below the toolbar so a real guest desktop (often 1080p+) is shown at a usable size. */}

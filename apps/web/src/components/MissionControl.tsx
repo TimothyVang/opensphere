@@ -280,7 +280,7 @@ export function MissionControl({ token, vms, hosts, isAdmin, onConsole, onAskAi 
           <div className="mission-name"><span className={statusError || status?.paused ? "badge warn" : status ? "badge ok" : "badge neutral"}>
             {statusError ? "Status unavailable" : status?.paused ? "Dispatch paused" : status ? "Dispatch enabled" : "Checking dispatch"}
           </span>{status && <span className="mission-muted">{status.paused ? "New mission work and agent changes are paused. In-flight work may finish." : `${heldIds.size} VM ${heldIds.size === 1 ? "hold" : "holds"} · ${runningIds.size} running`}</span>}</div>
-          <span className="mission-muted">{isAdmin && !status?.paused && "Pausing dispatch stops new mission work. VMs keep running. "}Ask AI shares selected VM names and IDs with your assistant.</span>
+          <span className="mission-muted">{isAdmin && !status?.paused && "Pausing dispatch stops new mission work and agent changes. VMs keep running, and work already in flight may finish. "}Ask AI shares selected VM names and IDs with your assistant.</span>
         </div>
       </header>
       {statusError && <div className="mission-note mission-split" role="alert"><span>{statusError} {status && "Showing the last known status."}</span><button type="button" className="btn" onClick={() => void refresh()}><RefreshCw size={14} aria-hidden="true" /> Retry status</button></div>}
