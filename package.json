@@ -5,6 +5,29 @@
   "license": "MIT",
   "type": "module",
   "description": "Clean-room open-source multi-hypervisor virtualization control plane with Zero-Trust OIDC/WebAuthn/OpenCA PKI, KVM/Hyper-V/ESXi migration drivers, OpenSDN nftables/OVS compiler, POSIX USTAR OVA export, and ZRLE/Zlib WAN HTML5 RFB console.",
+  "keywords": [
+    "esxi",
+    "vsphere",
+    "vcenter",
+    "vmware",
+    "proxmox",
+    "proxmox-ve",
+    "kvm",
+    "hyper-v",
+    "virtualization",
+    "virtual-machines",
+    "ai-agent",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "a2a",
+    "self-hosted"
+  ],
+  "homepage": "https://github.com/TimothyVang/opensphere#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TimothyVang/opensphere.git"
+  },
   "scripts": {
     "dev": "tsx watch apps/server/src/index.ts",
     "start": "tsx apps/server/src/index.ts",
