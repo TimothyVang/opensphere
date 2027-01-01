@@ -3,7 +3,10 @@
 // VMs that could not be created from the control plane or followed after the agents restarted them elsewhere.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createOpenSphereApp } from "../apps/server/src/index.js";
@@ -186,7 +189,11 @@ async function stubHostd() {
   return { firstCreate: firstCreate.promise, state, srv, port: address.port };
 }
 
-test("an HA-protected VM lands on the named hostd datastore and follows an HA restart to the surviving host", async () => {
+test("an HA-protected VM lands on the named hostd datastore and follows an HA restart to the surviving host", async (t) => {
+  const datastoreRoot = mkdtempSync(join(tmpdir(), "opensphere-ha-"));
+  t.after(() => rmSync(datastoreRoot, { recursive: true, force: true }));
+  const sharedDatastore = join(datastoreRoot, "shared");
+  const movedDatastore = join(datastoreRoot, "shared-v2");
   const prevLive = process.env.OPENSPHERE_ENABLE_LIVE_DRIVERS;
   const prevToken = process.env.OPENSPHERE_HOSTD_TOKEN;
   process.env.OPENSPHERE_ENABLE_LIVE_DRIVERS = "1";
@@ -297,13 +304,13 @@ test("an HA-protected VM lands on the named hostd datastore and follows an HA re
     // configure_ha rejects missing password on a new BMC config, preserves an unchanged stored password when preserve_password is set,
     // and still reports redacted self_fence when a peer goes down
     const noPass = await rest("PUT", "/api/v1/clusters/cls-prod/ha/agents", {
-      datastore_dir: "/datastore/shared",
+      datastore_dir: sharedDatastore,
       fence: { [hostB.id]: { type: "ipmi", host: "10.0.0.51", username: "admin" } },
     });
     assert.equal(noPass.status, 400);
 
     const cfgRes = await rest("PUT", "/api/v1/clusters/cls-prod/ha/agents", {
-      datastore_dir: "/datastore/shared",
+      datastore_dir: sharedDatastore,
       require_fence: false,
       fence: {
         [hostA.id]: { type: "none" },
@@ -311,9 +318,10 @@ test("an HA-protected VM lands on the named hostd datastore and follows an HA re
       },
     });
     assert.equal(cfgRes.status, 200, JSON.stringify(cfgRes.body));
+    assert.equal(cfgRes.body.ok, true, JSON.stringify(cfgRes.body));
 
     const keepPass = await rest("PUT", "/api/v1/clusters/cls-prod/ha/agents", {
-      datastore_dir: "/datastore/shared-v2",
+      datastore_dir: movedDatastore,
       require_fence: false,
       fence: {
         [hostA.id]: { type: "none" },
@@ -326,7 +334,7 @@ test("an HA-protected VM lands on the named hostd datastore and follows an HA re
     assert.equal((keptPeer?.fence as Json)?.password, "secret-bmc-password");
 
     const changedHostNoPass = await rest("PUT", "/api/v1/clusters/cls-prod/ha/agents", {
-      datastore_dir: "/datastore/shared-v2",
+      datastore_dir: movedDatastore,
       require_fence: false,
       fence: {
         [hostA.id]: { type: "none" },

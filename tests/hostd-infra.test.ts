@@ -240,9 +240,14 @@ test("ha: peer datastore heartbeats are read (not masked by this tick's own writ
   fs.rmSync(ds, { recursive: true, force: true });
 });
 
-test("ha: a slow heartbeat write is not 'stuck'; one outstanding past the grace (2 intervals, >= 1 s) is", async () => {
+test("ha: a slow heartbeat write is not 'stuck'; one outstanding past the grace (2 intervals, >= 1 s) is", async (t) => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
   const { HaAgent } = await import("../apps/hostd/src/ha.js");
-  const cfg = normalizeHaConfig({ host_id: "b", interval_ms: 1000, datastore_dir: "/nonexistent", peers: [{ host_id: "a", url: "http://127.0.0.1:9" }] }, "b");
+  const ds = fs.mkdtempSync(path.join(os.tmpdir(), "osha-"));
+  t.after(() => fs.rmSync(ds, { recursive: true, force: true }));
+  const cfg = normalizeHaConfig({ host_id: "b", interval_ms: 1000, datastore_dir: ds, peers: [{ host_id: "a", url: "http://127.0.0.1:9" }] }, "b");
   const agent = new HaAgent(cfg, { protectedLocalVms: () => [], restartVm: async () => undefined, powerOffVm: async () => undefined, localReplicas: () => [], releaseReplica: async () => undefined, canRun: async () => true });
   const a = agent as unknown as { dsWriteInFlight: boolean; dsWriteStartedAt: number; datastoreWriteStuck(now?: number): boolean };
   a.dsWriteInFlight = true;
