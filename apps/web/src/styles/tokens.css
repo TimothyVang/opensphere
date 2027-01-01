@@ -783,6 +783,16 @@ input[type="checkbox"] {
 .badge.err { background: var(--status-err-bg); color: var(--status-err); }
 .badge.neutral { background: var(--bg-subtle); color: var(--fg-secondary); }
 
+.drawer-toggle {
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -1123,6 +1133,7 @@ input[type="checkbox"] {
   .vmtree-chip,
   .vmtree-icon-btn,
   .vmtree-link-btn,
+  .drawer-toggle,
   .tree-item {
     min-height: 44px;
     min-width: 44px;

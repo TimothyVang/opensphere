@@ -1911,7 +1911,7 @@ export function App() {
         {tasks.length === 0 ? (
           <div style={{ minHeight: 24, display: "flex", alignItems: "center", fontSize: 12, color: "var(--fg-muted)" }}>No recent tasks</div>
         ) : (
-          <button type="button" className="between" aria-expanded={showTasks} style={{ width: "100%", minHeight: 24, background: "none", border: 0, padding: 0, color: "inherit", cursor: "pointer" }} onClick={() => setShowTasks(!showTasks)}>
+          <button type="button" className="between drawer-toggle" aria-expanded={showTasks} onClick={() => setShowTasks(!showTasks)}>
             <strong style={{ fontSize: 12 }}>Recent Tasks ({tasks.length})</strong>
             <span style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>{showTasks ? "Collapse" : "Expand"}</span>
           </button>
