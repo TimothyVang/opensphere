@@ -59,6 +59,18 @@ Available actions depend on the driver and host capabilities. Live driver execut
 
 [![OpenSphere MCP server on Glama](https://glama.ai/mcp/servers/TimothyVang/opensphere/badges/score.svg)](https://glama.ai/mcp/servers/TimothyVang/opensphere)
 
+### Try the tools with no server or token
+
+After `npm ci`, let your client start the sample fleet itself over stdio. Replace the path with your clone:
+
+```sh
+claude mcp add opensphere-demo -- node --import file:///path/to/opensphere/node_modules/tsx/dist/loader.mjs /path/to/opensphere/apps/server/src/demo.ts --stdio
+```
+
+The agent gets every tool as the sample administrator. The VMs are simulated, live hypervisor drivers are off, and the data is discarded when the client disconnects.
+
+### Connect to a running server
+
 OpenSphere serves MCP over Streamable HTTP at `/mcp`. Start with the sample fleet and a read-only token:
 
 1. Run `npm run demo` and sign in to the printed URL as `auditor`, using the `auditor` password it prints. This account is read-only.

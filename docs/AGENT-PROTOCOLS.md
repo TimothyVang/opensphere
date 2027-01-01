@@ -8,6 +8,7 @@ Both protocols call the full RBAC-scoped tool catalog through one code path (`Op
 
 `POST /mcp` (Streamable HTTP, stateless, JSON responses)
 
+- **stdio, sample fleet only:** `npm run -s demo:mcp` serves the same tool catalog as newline-delimited JSON-RPC on stdin/stdout, as the sample administrator. It opens no port, uses a temporary database with live drivers off, and exits when stdin closes. A real fleet is reached only over authenticated HTTP.
 - Revisions `2025-03-26`, `2025-06-18`, `2025-11-25` (version negotiated in `initialize`) and stateless `2026-07-28` (`server/discover`, `resultType`, `ttlMs`/`cacheScope` on list and read results, `io.modelcontextprotocol/serverInfo` in result `_meta`). An unsupported version, in the `MCP-Protocol-Version` header or in `_meta`, gets `-32022`; an `Mcp-Method` header that disagrees with the body gets 400.
 - **MCP Apps** (`io.modelcontextprotocol/ui` extension): `opensphere_list_vms` links `ui://opensphere/vm-dashboard`, a self-contained interactive VM table that hosts render inline. Its "Preview power off" button only issues `dry_run` calls through the host.
 - Notifications get 202 with no body; `ping`; JSON-RPC batches; `-32700` on parse errors; `GET`/`DELETE` get 405; a disallowed `Origin` gets 403.

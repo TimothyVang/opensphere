@@ -7,6 +7,52 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+test("the stdio demo serves the sample fleet over MCP and discards its data when stdin closes", { timeout: 20_000 }, async ({ signal }) => {
+  const tmp = mkdtempSync(join(tmpdir(), "opensphere-stdio-test-"));
+  const operatorDb = join(tmp, "operator.sqlite");
+  const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../apps/server/src/demo.ts", import.meta.url)), "--stdio"], {
+    stdio: ["pipe", "pipe", "ignore"],
+    signal,
+    env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp, OPENSPHERE_DB: operatorDb, OPENSPHERE_ENABLE_LIVE_DRIVERS: "1" },
+  });
+  const closed = once(child, "close");
+  try {
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    const request = (id: number, method: string, params: Record<string, unknown> = {}) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
+    // Ending stdin right behind the last request proves pending calls are still answered.
+    child.stdin.end([
+      request(1, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      "",
+      "{not json",
+      request(2, "tools/list"),
+      request(3, "tools/call", { name: "opensphere_list_vms", arguments: {} }),
+    ].join("\n"));
+    assert.deepEqual(await closed, [0, null]);
+
+    type Reply = { id: number | null; error?: { code: number }; result?: { protocolVersion?: string; tools?: { name: string }[]; structuredContent?: { items: { telemetry_source: string }[] } } };
+    const replies = stdout.trimEnd().split("\n").map((line) => JSON.parse(line) as Reply);
+    assert.equal(replies.length, 4);
+    const byId = new Map(replies.map((reply) => [reply.id, reply]));
+    assert.equal(byId.get(1)?.result?.protocolVersion, "2025-11-25");
+    assert.equal(byId.get(null)?.error?.code, -32700);
+    assert.ok(byId.get(2)?.result?.tools?.some(({ name }) => name === "opensphere_delete_vm"));
+    const vms = byId.get(3)?.result?.structuredContent?.items ?? [];
+    // Powered-off VMs report no telemetry; every running one must be labelled simulated.
+    assert.deepEqual([...new Set(vms.map(({ telemetry_source }) => telemetry_source))].sort(), ["simulated", "unavailable"]);
+    assert.equal(existsSync(operatorDb), false);
+    assert.deepEqual(readdirSync(tmp).filter((name) => name.startsWith("opensphere-demo-")), []);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    try {
+      await closed;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
 test("the isolated demo can capture, shut down, and revert a practice VM before discarding its database", { timeout: 20_000 }, async ({ signal }) => {
   const tmp = mkdtempSync(join(tmpdir(), "opensphere-demo-test-"));
   const operatorDir = join(tmp, "operator-data");

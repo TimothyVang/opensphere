@@ -59,6 +59,8 @@ const SERVER_CAPABILITIES = {
 export interface McpRequestContext {
   clientAddress?: string;
   protocolVersionHeader?: string;
+  /** Defaults to Streamable HTTP. */
+  transport?: "stdio";
 }
 
 const KNOWN_METHODS = new Set(["initialize", "server/discover", "ping", "tools/list", "tools/call", "resources/list", "resources/read", "resources/templates/list"]);
@@ -1371,8 +1373,7 @@ export class OpenSphereMcpHandler {
     // parented on the caller's trace context carried in params._meta (traceparent/tracestate).
     const attributes: Record<string, string> = {
       "mcp.method.name": method,
-      "network.transport": "tcp",
-      "network.protocol.name": "http",
+      ...(ctx.transport === "stdio" ? { "network.transport": "pipe" } : { "network.transport": "tcp", "network.protocol.name": "http" }),
     };
     if (id !== null) attributes["jsonrpc.request.id"] = String(id);
     if (requestedVersion) attributes["mcp.protocol.version"] = requestedVersion;
