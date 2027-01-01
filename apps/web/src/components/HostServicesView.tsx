@@ -6,6 +6,7 @@ interface Props {
   clusters: Array<Record<string, unknown>>;
   hosts: Array<Record<string, unknown>>;
   vms: Array<Record<string, unknown>>;
+  onEnroll?: (clusterId: string) => void;
 }
 
 type Json = Record<string, unknown>;
@@ -83,7 +84,7 @@ function mergeReportedFences(prev: Readonly<Record<string, Fence>>, agents: Json
 }
 
 /** Cluster-wide control of opensphere-hostd host services: overlays, DFW push, HA agents, replication. */
-export function HostServicesView({ token, clusters, hosts, vms }: Props) {
+export function HostServicesView({ token, clusters, hosts, vms, onEnroll }: Props) {
   const [cluster, setCluster] = useState(String(clusters[0]?.id || ""));
   const [status, setStatus] = useState<Json | null>(null);
   const [ha, setHa] = useState<Json | null>(null);
@@ -211,7 +212,10 @@ export function HostServicesView({ token, clusters, hosts, vms }: Props) {
           </div>
         )}
         {hostdHosts.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--fg-muted)" }}>No hosts in this cluster use the <span className="mono">hostd</span> driver. Enroll a bare-metal host with driver <span className="mono">hostd</span> first.</div>
+          <div className="row" style={{ fontSize: 13, color: "var(--fg-muted)" }}>
+            <span>No hosts in this cluster use the <span className="mono">hostd</span> driver. Enroll a bare-metal host with driver <span className="mono">hostd</span> first.</span>
+            {onEnroll && <button type="button" className="btn" onClick={() => onEnroll(cluster)}>Enroll host</button>}
+          </div>
         ) : (
           <table className="table">
             <thead><tr><th>Host</th><th>Reachable</th><th>KVM</th><th>VTEP</th><th>Segments</th><th>HA</th></tr></thead>
@@ -299,7 +303,7 @@ export function HostServicesView({ token, clusters, hosts, vms }: Props) {
               <label className="row" style={{ fontSize: 12.5 }}>Heartbeat datastore <input className="input mono" value={dsDir} onChange={(e) => setDsDir(e.target.value)} style={{ width: 200 }} /></label>
               <label className="row" style={{ fontSize: 12.5 }}>Isolation address <input className="input mono" value={isoAddr} onChange={(e) => setIsoAddr(e.target.value)} placeholder="e.g. NFS server IP" style={{ width: 160 }} /></label>
             </div>
-            <table className="table">
+            <table className="table stack">
               <thead><tr><th>Host</th><th>Fence</th><th>BMC URL / host</th><th>User</th><th>Password</th><th>System id</th><th>Agent state</th></tr></thead>
               <tbody>
                 {hostdHosts.map((h) => {
@@ -310,18 +314,18 @@ export function HostServicesView({ token, clusters, hosts, vms }: Props) {
                   return (
                     <tr key={id}>
                       <td><strong className="mono">{String(h.name)}</strong></td>
-                      <td>
+                      <td data-label="Fence">
                         <select className="select" value={f.type} onChange={(e) => setFence(id, { type: e.target.value as Fence["type"] })} aria-label={`Fence type for ${String(h.name)}`}>
                           <option value="redfish">Redfish</option>
                           <option value="ipmi">IPMI</option>
                           <option value="none">None</option>
                         </select>
                       </td>
-                      <td><input className="input mono" value={f.url} onChange={(e) => setFence(id, { url: e.target.value })} placeholder={f.type === "ipmi" ? "bmc host" : "https://idrac"} style={{ width: 170 }} disabled={f.type === "none"} /></td>
-                      <td><input className="input mono" value={f.username} onChange={(e) => setFence(id, { username: e.target.value })} style={{ width: 80 }} disabled={f.type === "none"} /></td>
-                      <td><input className="input mono" type="password" value={f.password} onChange={(e) => setFence(id, { password: e.target.value })} placeholder={passwordPlaceholder(f, reportedFences[id])} autoComplete="off" style={{ width: 110 }} disabled={f.type === "none"} /></td>
-                      <td><input className="input mono" value={f.system_id} onChange={(e) => setFence(id, { system_id: e.target.value })} placeholder="auto" style={{ width: 130 }} disabled={f.type !== "redfish"} /></td>
-                      <td className="mono" style={{ fontSize: 12 }}>
+                      <td data-label="BMC URL / host"><input aria-label={`BMC address for ${String(h.name)}`} className="input mono" value={f.url} onChange={(e) => setFence(id, { url: e.target.value })} placeholder={f.type === "ipmi" ? "bmc host" : "https://idrac"} style={{ width: 170 }} disabled={f.type === "none"} /></td>
+                      <td data-label="User"><input aria-label={`BMC user for ${String(h.name)}`} className="input mono" value={f.username} onChange={(e) => setFence(id, { username: e.target.value })} style={{ width: 80 }} disabled={f.type === "none"} /></td>
+                      <td data-label="Password"><input aria-label={`BMC password for ${String(h.name)}`} className="input mono" type="password" value={f.password} onChange={(e) => setFence(id, { password: e.target.value })} placeholder={passwordPlaceholder(f, reportedFences[id])} autoComplete="off" style={{ width: 110 }} disabled={f.type === "none"} /></td>
+                      <td data-label="System id"><input aria-label={`BMC system id for ${String(h.name)}`} className="input mono" value={f.system_id} onChange={(e) => setFence(id, { system_id: e.target.value })} placeholder="auto" style={{ width: 130 }} disabled={f.type !== "redfish"} /></td>
+                      <td data-label="Agent state" className="mono" style={{ fontSize: 12 }}>
                         {a.enabled ? (
                           <>
                             {a.leader === id ? "leader · " : ""}

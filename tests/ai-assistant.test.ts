@@ -37,7 +37,9 @@ async function fakeProviders() {
       if (!toolMsgs.length) {
         const call = ask.includes("power off")
           ? { name: "opensphere_power_vm", arguments: JSON.stringify({ vm_id: "vm-101", action: "off" }) }
-          : { name: "opensphere_list_vms", arguments: JSON.stringify({ limit: 5 }) };
+          : ask.includes("candidate host")
+            ? { name: "register_host", arguments: JSON.stringify({ cluster_id: ask.split(" ").at(-1), name: "candidate host", address: "simulation.example.test", driver: "simulator" }) }
+            : { name: "opensphere_list_vms", arguments: JSON.stringify({ limit: 5 }) };
         return json({ choices: [{ message: { content: null, tool_calls: [{ id: "c1", type: "function", function: call }] } }] });
       }
       return json({ choices: [{ message: { content: `done: ${toolMsgs[0].content.slice(0, 40)}` } }] });
@@ -116,6 +118,21 @@ test("AI assistant: provider connect flows, encrypted storage, tool loop, change
     const plan = await call(admin, "POST", "/api/v1/ai/chat", { provider: "openai", messages: [{ role: "user", content: "power off vm-101" }] });
     assert.equal(plan.json.steps[0].args.dry_run, true);
     assert.equal(((await call(admin, "GET", "/api/v1/inventory")).json.vms as Json[]).find((v) => v.id === "vm-101")!.power_state, before, "nothing changed");
+
+    // Aliases use the canonical tool's security metadata and do not unlock hidden tools.
+    const { hosts: hostsBefore, clusters } = (await call(admin, "GET", "/api/v1/inventory")).json;
+    const askRegistration = (content: string, allow_changes?: unknown) => call(admin, "POST", "/api/v1/ai/chat", { provider: "openai", messages: [{ role: "user", content: `${content} in cluster ${clusters[0].id}` }], allow_changes });
+    const alias = await askRegistration("Use register_host to plan a candidate host", "true");
+    assert.equal(alias.status, 200);
+    assert.equal(alias.json.changes_allowed, false);
+    assert.equal(alias.json.steps[0].tool, "opensphere_register_host");
+    assert.equal(alias.json.steps[0].args.dry_run, true);
+    assert.equal(alias.json.steps[0].ok, true, alias.json.steps[0].summary);
+    const hidden = await askRegistration("Propose a candidate host", true);
+    assert.equal(hidden.status, 200);
+    assert.deepEqual(hidden.json.steps, []);
+    assert.match(hidden.json.reply, /Tool is not available/);
+    assert.equal((await call(admin, "GET", "/api/v1/inventory")).json.hosts.length, hostsBefore.length);
 
     // Anthropic tool-use loop.
     assert.equal((await call(admin, "POST", "/api/v1/ai/providers/anthropic/key", { api_key: "sk-ant-good" })).status, 200);

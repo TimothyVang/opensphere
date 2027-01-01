@@ -65,6 +65,7 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
   const [sessionPasskey, setSessionPasskey] = useState<{ credentialId: string; privateKey: CryptoKey; signCount: number } | null>(null);
   const [webauthnStatus, setWebauthnStatus] = useState<string | null>(null);
   const [fedPreview, setFedPreview] = useState<{ idpName: string; authorizeUrl: string; state: string } | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   const authHeaders = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
@@ -109,7 +110,7 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
   }
 
   useEffect(() => {
-    loadAll();
+    loadAll().finally(() => setLoaded(true));
   }, [token]);
 
   async function startMfa() {
@@ -322,16 +323,32 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
     setFedPreview({ idpName: String(idp.name), authorizeUrl: data.authorizeUrl, state: data.state });
   }
 
+  const copyIssuer = async (issuer: string) => {
+    try {
+      await navigator.clipboard.writeText(issuer);
+      setMsg("Issuer URL copied.");
+    } catch {
+      setMsg("The browser blocked copying. Select the issuer URL and copy it by hand.");
+    }
+  };
+
   const verifiedCount = Object.values(certVerifications).filter((v) => v.valid).length;
+
+  if (!loaded) return <div className="card os-gen-muted os-view-loading" role="status">Loading view…</div>;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {msg && <div className="badge ok" style={{ borderRadius: 6, padding: "8px 12px" }}>{msg}</div>}
 
       <div className="kpi-grid">
-        <div className="card">
+        <div className="card kpi-wide">
           <div className="section-label" style={{ padding: 0 }}>OIDC Issuer &amp; RS256 Keys</div>
-          <div className="mono" style={{ fontSize: 12.5, marginTop: 6 }}>{String(discovery?.issuer || "…")}</div>
+          <div className="row" style={{ marginTop: 6 }}>
+            <span className="mono" style={{ flex: "1 1 100%", minWidth: 0, fontSize: 12.5, overflowWrap: "anywhere" }}>{String(discovery?.issuer || "…")}</span>
+            {typeof discovery?.issuer === "string" && (
+              <button type="button" className="btn" onClick={() => void copyIssuer(String(discovery.issuer))}>Copy issuer</button>
+            )}
+          </div>
           <div className="between" style={{ marginTop: 8 }}>
             <span className="mono" style={{ fontSize: 11, color: "var(--fg-muted)" }}>
               Active kid: {String(jwks[0]?.kid || "…").slice(0, 14)} ({jwks.length} JWKS)
@@ -383,7 +400,7 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
             URI: {mfaEnroll.otpauth_uri}
           </div>
           <div className="row">
-            <input className="input mono" placeholder="6-digit code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} maxLength={6} />
+            <input aria-label="6-digit code" className="input mono" placeholder="6-digit code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} maxLength={6} />
             <button className="btn primary" onClick={confirmMfa}>Verify &amp; Enable</button>
           </div>
         </div>
@@ -405,18 +422,18 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
           <span className="badge neutral">{passkeys.length} enrolled</span>
         </div>
         <div className="row">
-          <input
+          <input aria-label="Passkey label"
             className="input"
             value={passkeyLabel}
             onChange={(e) => setPasskeyLabel(e.target.value)}
             placeholder="Passkey label"
-            style={{ minWidth: 230 }}
+            style={{ flex: "1 1 230px", maxWidth: 420 }}
           />
           <button className="btn primary" onClick={registerBrowserPasskey}>
-            <Plus size={13} /> Enroll ECDSA P-256 Passkey
+            <Plus size={13} /> Add passkey
           </button>
           <button className="btn" onClick={verifyPasskeyAssertion} disabled={!sessionPasskey}>
-            <ShieldCheck size={13} /> Challenge &amp; Verify Assertion
+            <ShieldCheck size={13} /> Test passkey
           </button>
         </div>
         {webauthnStatus && (
@@ -514,7 +531,7 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
           </div>
           {currentRole === "Administrator" && (
             <div className="row">
-              <input className="input mono" value={newCertCn} onChange={(e) => setNewCertCn(e.target.value)} />
+              <input aria-label="Host certificate common name" className="input mono" value={newCertCn} onChange={(e) => setNewCertCn(e.target.value)} />
               <button className="btn primary" onClick={issueCert}><Plus size={13} /> Issue Host Cert</button>
             </div>
           )}

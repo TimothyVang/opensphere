@@ -31,10 +31,10 @@ import * as zfsStore from "./zfs.js";
 import * as cephStore from "./ceph.js";
 import { HaAgent, haPriorityOf, mergePreservedPeerSecrets, normalizeHaConfig, type HaLocalReplica, type HaPriority } from "./ha.js";
 import type { HostdRouteContext } from "./route-context.js";
-import { guestAgentQemuArgs, handleGuestAgentRoute } from "./guest-agent.js";
+import { guestAgentQemuArgs, guestPower, handleGuestAgentRoute } from "./guest-agent.js";
 import { handleBackupStreamRoute } from "./backup-stream.js";
-import { nativeSnapshotOp } from "./native-snapshot.js";
-import { handleHygieneRoute } from "./hygiene.js";
+import { diskBackend, nativeSnapshotIdentity, nativeSnapshotOp } from "./native-snapshot.js";
+import { handleHygieneRoute, readQcow2Info } from "./hygiene.js";
 import {
   assertSafePciPassthrough,
   buildDiskBlockdevArgs,
@@ -94,6 +94,8 @@ export interface HostVmRecord extends HostVmEnterpriseFields {
   pid: number | null;
   accel: "kvm" | "tcg";
   arch: string;
+  /** Operator-requested guest shutdown still in progress; the exit of this QEMU process is an administrative stop. */
+  guest_shutdown?: { pid: number; requested_at: number } | null;
   ha_protected?: boolean;
   /** HA restart priority: high restarts first, "disabled" is never restarted. */
   ha_priority?: HaPriority;
@@ -413,6 +415,9 @@ function isProcessAlive(pid: number | null | undefined): boolean {
   }
 }
 
+/** How long after a guest shutdown request an exit still counts as that shutdown rather than a crash. */
+const GUEST_SHUTDOWN_WINDOW_MS = 10 * 60_000;
+
 async function waitForExit(pid: number | null, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -626,7 +631,8 @@ export function createHostdApp(opts: HostdOptions = {}) {
     try {
       const loaded = JSON.parse(fs.readFileSync(stateFile, "utf-8")) as HostVmRecord[];
       for (const rec of loaded) {
-        if (!isProcessAlive(rec.pid)) {
+        // a requested guest shutdown that finished while hostd was down is completed once HA is up
+        if (!isProcessAlive(rec.pid) && !rec.guest_shutdown) {
           rec.pid = null;
           rec.power_state = "poweredOff";
         }
@@ -658,10 +664,29 @@ export function createHostdApp(opts: HostdOptions = {}) {
     throw new Error("No free VNC display ports available on host");
   };
 
+  /** Cleanup after guest shutdowns that have exited; a new power action on the VM waits for it. */
+  const guestShutdownCleanup = new Map<string, Promise<void>>();
+
+  /** Same end state as an administrative power-off: HA must not restart the VM, and its replica is retired. */
+  const finishGuestShutdown = (vm: HostVmRecord) => {
+    ha?.unregister(vm.id);
+    const cleanup = (async () => {
+      await stopReplication(vm).catch(() => undefined);
+      await stopSwtpm(vm.id).catch(() => undefined);
+      await activateVmLvmDisks(vm, "inactive").catch(() => undefined);
+      await detachNics(vm).catch(() => undefined);
+      persistState();
+    })().finally(() => guestShutdownCleanup.delete(vm.id));
+    guestShutdownCleanup.set(vm.id, cleanup);
+  };
+
   const refreshVmStates = () => {
     let changed = false;
     for (const vm of vms.values()) {
       if ((vm.power_state === "poweredOn" || vm.power_state === "suspended") && !isProcessAlive(vm.pid)) {
+        const requested = vm.guest_shutdown;
+        vm.guest_shutdown = null;
+        if (requested && requested.pid === vm.pid && Date.now() - requested.requested_at < GUEST_SHUTDOWN_WINDOW_MS) finishGuestShutdown(vm);
         vm.pid = null;
         vm.power_state = "poweredOff";
         changed = true;
@@ -1181,11 +1206,49 @@ export function createHostdApp(opts: HostdOptions = {}) {
     await activateVmLvmDisks(vm, "inactive").catch(() => undefined);
   };
 
+  /** Ask the guest OS to stop or restart. Returns once the guest has the request; the VM is off when QEMU exits. */
+  const guestPowerVm = async (id: string, action: "shutdown" | "reboot"): Promise<HostVmRecord & { guest_power_method: "guest-agent" | "acpi" }> => {
+    refreshVmStates();
+    const vm = vms.get(id);
+    if (!vm) throw new Error(`Host VM ${id} not found`);
+    const pid = vm.pid;
+    if (vm.power_state !== "poweredOn" || !pid) throw Object.assign(new Error(`VM ${id} is ${vm.power_state}; guest ${action} needs a running guest`), { status: 409 });
+    const earlier = vm.guest_shutdown ?? null;
+    // recorded before the request: a fast guest can be gone before the agent call returns
+    if (action === "shutdown") {
+      vm.guest_shutdown = { pid, requested_at: Date.now() };
+      persistState();
+    }
+    try {
+      const method = await guestPower(vm, action);
+      if (action === "reboot") {
+        vm.guest_shutdown = null;
+        persistState();
+      }
+      if (action === "shutdown") {
+        const watch = setInterval(() => {
+          if (isProcessAlive(pid) && vm.guest_shutdown?.pid === pid && Date.now() - vm.guest_shutdown.requested_at < GUEST_SHUTDOWN_WINDOW_MS) return;
+          clearInterval(watch);
+          refreshVmStates();
+        }, 500);
+        watch.unref();
+      }
+      return { ...vm, guest_power_method: method };
+    } catch (err) {
+      // a refused request does not withdraw a shutdown the guest accepted before
+      vm.guest_shutdown = earlier;
+      persistState();
+      throw err;
+    }
+  };
+
   const powerVm = async (id: string, action: "on" | "off" | "reset" | "suspend"): Promise<HostVmRecord> => {
     refreshVmStates();
     const vm = vms.get(id);
     if (!vm) throw new Error(`Host VM ${id} not found`);
+    await guestShutdownCleanup.get(id);
     if (vm.power_state === "migrating" || vm.power_state === "incoming") throw new Error(`VM ${id} is ${vm.power_state}`);
+    vm.guest_shutdown = null;
 
     if (action === "off") {
       // Administrative power-off: HA must not restart this VM, and its replica is retired.
@@ -1272,25 +1335,56 @@ export function createHostdApp(opts: HostdOptions = {}) {
     persistState();
   };
 
-  const snapshotOp = async (id: string, op: "create" | "revert" | "delete", snapName: string, snapOpts: { protect?: boolean } = {}) => {
+  const qcow2Snapshot = (vm: HostVmRecord, name: string) => {
+    const matches = readQcow2Info(vm.disk_path)?.snapshots.filter((snap) => snap.name === name);
+    const snap = matches?.[0];
+    if (!snap?.id || matches?.length !== 1) return undefined;
+    return {
+      external_id: JSON.stringify(["qcow2", snap.id, snap.created_at, snap.date_nsec]),
+      hasVmState: snap.vm_state_bytes > 0,
+    };
+  };
+
+  const snapshotOp = async (id: string, op: "create" | "revert" | "delete", snapName: string, snapOpts: { protect?: boolean; expectedIdentity?: string } = {}) => {
     const vm = vms.get(id);
     if (!vm) throw new Error(`Host VM ${id} not found`);
     const safeSnap = assertSafeId(snapName, "snapshot name");
-    // Ceph RBD / ZFS zvol disks are raw: snapshot them in the storage (native-snapshot.ts); qcow2 keeps the path below.
-    const native = await nativeSnapshotOp(vm, op, safeSnap, { running: Boolean(vm.pid && isProcessAlive(vm.pid)), protect: snapOpts.protect });
+    const running = Boolean(vm.pid && isProcessAlive(vm.pid));
+    const native = await nativeSnapshotOp(vm, op, safeSnap, { running, ...snapOpts });
     if (native) return native;
-    if (vm.pid && isProcessAlive(vm.pid)) {
+
+    let external_id: string | undefined;
+    if (op === "create" && readQcow2Info(vm.disk_path)?.snapshots.some((snap) => snap.name === safeSnap)) {
+      throw Object.assign(new Error("A snapshot with the exact name already exists."), { status: 409 });
+    }
+    if (op === "revert" && snapOpts.expectedIdentity !== undefined) {
+      const snapshot = qcow2Snapshot(vm, safeSnap);
+      if (snapshot?.external_id !== snapOpts.expectedIdentity) {
+        throw Object.assign(new Error("The approved snapshot identity is missing or differs from the live snapshot."), { status: 409 });
+      }
+      if (snapshot.hasVmState !== running) {
+        throw Object.assign(new Error(snapshot.hasVmState
+          ? "Power on the VM before reverting a QCOW2 snapshot with VM state."
+          : "Power off the VM before reverting a disk-only QCOW2 snapshot."), { status: 409 });
+      }
+      external_id = snapshot.external_id;
+    }
+    if (running) {
       // Running VM: internal snapshot through QEMU itself (the image is locked by the process).
       const hmp = op === "create" ? `savevm ${safeSnap}` : op === "revert" ? `loadvm ${safeSnap}` : `delvm ${safeSnap}`;
       const out = await qmpOnce<string>(vm.qmp_socket, "human-monitor-command", { "command-line": hmp });
       if (out && /error/i.test(out)) throw new Error(out.trim());
-      return { ok: true, vm_id: id, snapshot: safeSnap, op, live: true };
+    } else {
+      const hw = detectHardware();
+      if (!hw.qemu_img_bin) throw new Error("qemu-img not available on host");
+      const flag = op === "create" ? "-c" : op === "revert" ? "-a" : "-d";
+      await execFileAsync(hw.qemu_img_bin, ["snapshot", flag, safeSnap, vm.disk_path], { timeout: 30_000 });
     }
-    const hw = detectHardware();
-    if (!hw.qemu_img_bin) throw new Error("qemu-img not available on host");
-    const flag = op === "create" ? "-c" : op === "revert" ? "-a" : "-d";
-    await execFileAsync(hw.qemu_img_bin, ["snapshot", flag, safeSnap, vm.disk_path], { timeout: 30_000 });
-    return { ok: true, vm_id: id, snapshot: safeSnap, op, live: false };
+    if (op === "create") {
+      external_id = qcow2Snapshot(vm, safeSnap)?.external_id;
+      if (!external_id) throw new Error("Created QCOW2 snapshot identity could not be read.");
+    }
+    return { ok: true, vm_id: id, snapshot: safeSnap, op, live: running, external_id };
   };
 
   // ------------------------------------------------------------------
@@ -1999,6 +2093,7 @@ export function createHostdApp(opts: HostdOptions = {}) {
   };
   const haInput = opts.ha ?? (fs.existsSync(haConfigFile) ? unsealHaConfigFromProfile(JSON.parse(fs.readFileSync(haConfigFile, "utf-8")) as Record<string, unknown>, stateDir, sealKeyPath) : null);
   if (haInput) startHa(haInput);
+  refreshVmStates();
   // resume ZFS replication schedules after a hostd restart
   for (const vm of vms.values()) if (vm.zfs_replication) scheduleZrep(vm);
 
@@ -2346,10 +2441,11 @@ code{background:#0b1016;padding:2px 6px;border-radius:4px;color:#8ad0ff}</style>
         }
         if (sub === "power" && req.method === "POST") {
           const body = await readJsonBody(req);
-          const action = String(body.action || "") as "on" | "off" | "reset" | "suspend";
-          if (!["on", "off", "reset", "suspend"].includes(action)) {
-            return sendJson(res, 400, { error: "action must be on, off, reset, or suspend" });
+          const action = String(body.action || "") as "on" | "off" | "reset" | "suspend" | "shutdown" | "reboot";
+          if (!["on", "off", "reset", "suspend", "shutdown", "reboot"].includes(action)) {
+            return sendJson(res, 400, { error: "action must be on, off, reset, suspend, shutdown, or reboot" });
           }
+          if (action === "shutdown" || action === "reboot") return sendJson(res, 202, await guestPowerVm(vmId, action));
           const vm = await powerVm(vmId, action);
           return sendJson(res, 200, vm);
         }
@@ -2386,9 +2482,19 @@ code{background:#0b1016;padding:2px 6px;border-radius:4px;color:#8ad0ff}</style>
         }
         const snapAct = sub.match(/^snapshots\/([^/]+)\/(revert)$/);
         if (snapAct && req.method === "POST") {
-          return sendJson(res, 200, await snapshotOp(vmId, "revert", decodeURIComponent(snapAct[1])));
+          const body = await readJsonBody(req);
+          const expectedIdentity = typeof body.expected_identity === "string" ? body.expected_identity : undefined;
+          return sendJson(res, 200, await snapshotOp(vmId, "revert", decodeURIComponent(snapAct[1]), { expectedIdentity }));
         }
         const snapDel = sub.match(/^snapshots\/([^/]+)$/);
+        if (snapDel && req.method === "GET") {
+          const vm = vms.get(vmId);
+          if (!vm) return sendJson(res, 404, { error: `VM ${vmId} not found` });
+          const name = assertSafeId(decodeURIComponent(snapDel[1]), "snapshot name");
+          const external_id = diskBackend(vm.disk_path).kind === "file" ? qcow2Snapshot(vm, name)?.external_id
+            : await nativeSnapshotIdentity(vm, name);
+          return sendJson(res, 200, { external_id });
+        }
         if (snapDel && req.method === "DELETE") {
           return sendJson(res, 200, await snapshotOp(vmId, "delete", decodeURIComponent(snapDel[1])));
         }

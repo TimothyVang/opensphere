@@ -18,6 +18,7 @@ export function tryHandleVapiCompat(
   sso: SsoService,
   fleet: FleetEngine,
   issuer: string,
+  clientIp: string,
 ): boolean {
   const p = url.pathname;
   if (!p.startsWith("/api/vcenter/") && p !== "/api/session") return false;
@@ -31,7 +32,7 @@ export function tryHandleVapiCompat(
       return true;
     }
     const [u, pw] = Buffer.from(m[1], "base64").toString("utf-8").split(":", 2);
-    const r = sso.authenticateCredentials(u || "", pw || "");
+    const r = sso.authenticateCredentials(u || "", pw || "", undefined, clientIp);
     if (!r.ok) {
       sendJson(res, 401, { type: "com.vmware.vapi.std.errors.unauthenticated", value: { messages: [{ default_message: r.detail }] } });
       return true;

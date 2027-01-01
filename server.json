@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.timothyvang/opensphere",
+  "name": "io.github.TimothyVang/opensphere",
   "title": "OpenSphere Control Plane",
   "description": "Virtualization control plane: VMs, clusters, DRS/HA, firewall, backups, with dry-run plans.",
   "version": "3.0.0",

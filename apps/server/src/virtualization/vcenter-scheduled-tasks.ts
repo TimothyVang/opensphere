@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { AuthPrincipal } from "../sso/oidc.js";
+import { CONSOLE_PERMISSIONS, vmAccess } from "../sso/rbac.js";
 import type { PowerAction } from "./engine.js";
+import { HELD, isHeld } from "./fleet-operator.js";
 import type { ParityRestHandler, ParityServerContext } from "./parity-context.js";
 import { acquireVmrcClientLink, createVcenterScheduledTask, getVcenterScheduledTaskTargetRef, listVcenterScheduledTasks, removeVcenterScheduledTask, runVcenterScheduledTask, type VcenterTaskScheduler } from "../drivers/vcenter/scheduled-tasks-vmrc.js";
 import { createRealOrSimBackup, pruneBackupsWithArchives } from "./vcenter-ovf-backup.js";
@@ -184,6 +187,8 @@ export async function sweepExpiredVmLeases(ctx: ParityServerContext, now: Date =
     .all(now.toISOString()) as Array<{ id: string; power_state: string; lease_action: string | null; lease_snapshot_id: string | null }>;
   const out: Array<{ vm_id: string; action: string; error?: string }> = [];
   for (const vm of due) {
+    // Claiming clears the lease, so a held VM keeps it until release.
+    if (isHeld(ctx, [vm.id])) continue;
     const claimed = ctx.db
       .prepare("UPDATE vms SET lease_expires_at = NULL, lease_action = NULL, lease_snapshot_id = NULL WHERE id = ? AND lease_expires_at IS NOT NULL")
       .run(vm.id);
@@ -215,9 +220,16 @@ export async function sweepExpiredVmLeases(ctx: ParityServerContext, now: Date =
 }
 
 export async function runDueScheduledTasks(ctx: ParityServerContext, now: Date = new Date()): Promise<Array<{ id: string; error?: string }>> {
-  const rows = ctx.db.prepare("SELECT id FROM scheduled_tasks WHERE enabled=1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at,id").all(now.toISOString()) as Array<{ id: string }>;
+  const rows = ctx.db.prepare("SELECT id, target_id FROM scheduled_tasks WHERE enabled=1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at,id").all(now.toISOString()) as Array<{ id: string; target_id: string }>;
   const results: Array<{ id: string; error?: string }> = [];
-  for (const row of rows) { try { await runScheduledTask(ctx, row.id, "system", now); results.push({ id: row.id }); } catch (error) { results.push({ id: row.id, error: error instanceof Error ? error.message : String(error) }); } }
+  for (const row of rows) {
+    if (isHeld(ctx, [row.target_id])) {
+      // Still due: it runs once after release.
+      ctx.db.prepare("UPDATE scheduled_tasks SET last_error=? WHERE id=? AND last_error IS NOT ?").run(HELD, row.id, HELD);
+      continue;
+    }
+    try { await runScheduledTask(ctx, row.id, "system", now); results.push({ id: row.id }); } catch (error) { results.push({ id: row.id, error: error instanceof Error ? error.message : String(error) }); }
+  }
   const leases = await sweepExpiredVmLeases(ctx, now);
   for (const l of leases) results.push({ id: `lease:${l.vm_id}`, ...(l.error ? { error: l.error } : {}) });
   return results;
@@ -274,7 +286,15 @@ export function listConsoleLeases(ctx: ParityServerContext, vmId?: string): Arra
     : ctx.db.prepare("SELECT id, vm_id, username, view_only, acquired_at, expires_at FROM console_leases ORDER BY acquired_at DESC").all()) as Array<Record<string, unknown>>;
   return rows.map((r) => ({ id: String(r.id), vm_id: String(r.vm_id), username: String(r.username), view_only: Number(r.view_only) === 1, acquired_at: String(r.acquired_at), expires_at: String(r.expires_at) }));
 }
-export async function getVmrcLink(ctx: ParityServerContext, vmId: string) { const { host, spec } = ctx.getVmAndHost(vmId); if (host.driver !== "esxi-bridge") throw new Error(`VMRC console links are only supported on esxi-bridge hosts (got ${host.driver})`); const result = await acquireVmrcClientLink(ctx.vcenterFor(host), host, spec); return { url: result.uri }; }
+class VmrcAccessDenied extends Error {}
+
+export async function getVmrcLink(ctx: ParityServerContext, vmId: string, principal: AuthPrincipal) {
+  if (!vmAccess(ctx, principal)(vmId, CONSOLE_PERMISSIONS)) throw new VmrcAccessDenied("VM access denied");
+  const { host, spec } = ctx.getVmAndHost(vmId);
+  if (host.driver !== "esxi-bridge") throw new Error(`VMRC console links are only supported on esxi-bridge hosts (got ${host.driver})`);
+  const result = await acquireVmrcClientLink(ctx.vcenterFor(host), host, spec);
+  return { url: result.uri };
+}
 export async function syncVcenterScheduledTasks(ctx: ParityServerContext, hostId: string) { const host = ctx.getHost(hostId); return listVcenterScheduledTasks(ctx.vcenterFor(host), host); }
 export function prepareVcenterTask(ctx: ParityServerContext, input: Record<string, unknown>) {
   const hostId = text(input.host_id, "host_id", 192, true);
@@ -312,7 +332,7 @@ export async function createVcenterTask(ctx: ParityServerContext, input: Record<
   return { vcenter_task_ref: result.data.id };
 }
 
-async function changeVcenterTask(ctx: ParityServerContext, hostId: string, taskRef: string, run: boolean) {
+async function changeVcenterTask(ctx: ParityServerContext, hostId: string, taskRef: string, run: boolean, authorize?: (vmIds: string[]) => void) {
   const host = ctx.getHost(hostId);
   const transport = ctx.vcenterFor(host);
   if (transport.canExecuteLiveHttp()) {
@@ -324,6 +344,7 @@ async function changeVcenterTask(ctx: ParityServerContext, hostId: string, taskR
       const reason = ctx.fleet?.vmGuardReason(vm.id, "delete");
       if (reason) throw new Error(reason);
     }
+    authorize?.(vms.map((vm) => vm.id));
   }
   const result = await (run ? runVcenterScheduledTask : removeVcenterScheduledTask)(transport, host, taskRef);
   if (!result.ok || !result.live_executed) throw new Error(result.detail);
@@ -350,7 +371,14 @@ export const scheduledTasksRestHandler: ParityRestHandler = async (ctx, http) =>
   else if (vcenterTask && method === "DELETE" && !vcenterTask[3]) http.sendJson(200, await changeVcenterTask(ctx, decodeURIComponent(vcenterTask[1]), decodeURIComponent(vcenterTask[2]), false));
   else if (policy && method === "GET") http.sendJson(200, getConsolePolicy(ctx));
   else if (policy && method === "PATCH") http.sendJson(200, setConsolePolicy(ctx, await http.readJsonBody()));
-  else if (vmrc && method === "GET") http.sendJson(200, await getVmrcLink(ctx, decodeURIComponent(vmrc[1])));
+  else if (vmrc && method === "GET") {
+    try {
+      http.sendJson(200, await getVmrcLink(ctx, decodeURIComponent(vmrc[1]), principal));
+    } catch (err) {
+      if (!(err instanceof VmrcAccessDenied)) throw err;
+      http.sendProblem(403, "Forbidden", err.message);
+    }
+  }
   else if (vmLease) {
     const id = decodeURIComponent(vmLease[1]!);
     if (method === "GET") http.sendJson(200, inspectVmLease(ctx, id));

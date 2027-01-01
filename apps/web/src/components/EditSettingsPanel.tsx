@@ -455,7 +455,7 @@ export function EditSettingsPanel({
                   </span>
                 </div>
                 {hw.nics.length > 0 ? (
-                  <table className="table">
+                  <table className="table stack">
                     <thead>
                       <tr>
                         <th>Adapter</th>
@@ -476,9 +476,9 @@ export function EditSettingsPanel({
                               <div>{nic.label}</div>
                               <span className="badge neutral">{nic.type}</span>
                             </td>
-                            <td className="mono">{nic.mac_address || "auto"}</td>
-                            <td>
-                              <select
+                            <td data-label="MAC" className="mono">{nic.mac_address || "auto"}</td>
+                            <td data-label="Portgroup">
+                              <select aria-label={`Network for ${nic.mac_address || nic.type}`}
                                 className="select"
                                 disabled={busy}
                                 value={nic.network_id}
@@ -504,7 +504,7 @@ export function EditSettingsPanel({
                                 })}
                               </select>
                             </td>
-                            <td>
+                            <td data-label="Link">
                               <div className="row">
                                 <span className={`badge ${nic.connected ? "ok" : "neutral"}`}>
                                   {nic.connected ? "Connected" : "Disconnected"}
@@ -588,14 +588,14 @@ export function EditSettingsPanel({
                       })}
                     </select>
                   ) : (
-                    <input
+                    <input aria-label="Network for the new adapter"
                       className="input mono"
                       placeholder="network-15 or dvportgroup-20"
                       value={newNicNet}
                       onChange={(e) => setNewNicNet(e.target.value)}
                     />
                   )}
-                  <select
+                  <select aria-label="Type of the new adapter"
                     className="select"
                     value={newNicType}
                     onChange={(e) => setNewNicType(e.target.value === "E1000E" ? "E1000E" : "VMXNET3")}
@@ -643,7 +643,7 @@ export function EditSettingsPanel({
                   Storage Controllers ({hw.controllers.length})
                 </span>
                 {hw.controllers.length > 0 ? (
-                  <table className="table">
+                  <table className="table stack">
                     <thead>
                       <tr>
                         <th>Controller</th>
@@ -658,12 +658,12 @@ export function EditSettingsPanel({
                       {hw.controllers.map((ctrl) => (
                         <tr key={`${ctrl.category}-${ctrl.controller_id}`}>
                           <td>{ctrl.label}</td>
-                          <td className="mono">{ctrl.category.toUpperCase()}</td>
-                          <td>
+                          <td data-label="Category" className="mono">{ctrl.category.toUpperCase()}</td>
+                          <td data-label="Type">
                             <span className="badge neutral">{ctrl.type}</span>
                           </td>
-                          <td className="mono">{ctrl.bus_number}</td>
-                          <td className="mono">{ctrl.sharing ?? "—"}</td>
+                          <td data-label="Bus" className="mono">{ctrl.bus_number}</td>
+                          <td data-label="Sharing" className="mono">{ctrl.sharing ?? "—"}</td>
                           <td>
                             <button
                               type="button"
@@ -687,7 +687,7 @@ export function EditSettingsPanel({
                   </table>
                 ) : null}
                 <div className="row">
-                  <select
+                  <select aria-label="Controller category"
                     className="select"
                     value={newCtrlCategory}
                     onChange={(e) => {
@@ -703,7 +703,7 @@ export function EditSettingsPanel({
                   </select>
                   {newCtrlCategory === "scsi" ? (
                     <>
-                      <select
+                      <select aria-label="SCSI controller type"
                         className="select"
                         value={newCtrlType}
                         onChange={(e) => setNewCtrlType(e.target.value)}
@@ -712,7 +712,7 @@ export function EditSettingsPanel({
                         <option value="LSILOGIC_SAS">LSI Logic SAS</option>
                         <option value="LSILOGIC">LSI Logic Parallel</option>
                       </select>
-                      <select
+                      <select aria-label="SCSI bus sharing"
                         className="select"
                         value={newCtrlSharing}
                         onChange={(e) =>
@@ -762,7 +762,7 @@ export function EditSettingsPanel({
                   Existing Virtual Disks ({hw.disks.length})
                 </span>
                 {hw.disks.length > 0 ? (
-                  <table className="table">
+                  <table className="table stack">
                     <thead>
                       <tr>
                         <th>Disk</th>
@@ -786,13 +786,13 @@ export function EditSettingsPanel({
                                 {d.bus !== null && d.unit !== null ? ` (${d.bus}:${d.unit})` : ""}
                               </span>
                             </td>
-                            <td className="mono" style={{ fontSize: 12 }}>
+                            <td data-label="Backing VMDK" className="mono" style={{ fontSize: 12 }}>
                               {d.vmdk_file ?? "—"}
                             </td>
-                            <td className="mono">{d.capacity_gb} GB</td>
-                            <td>
+                            <td data-label="Current Size" className="mono">{d.capacity_gb} GB</td>
+                            <td data-label="Grow Capacity (GB)">
                               <div className="row">
-                                <input
+                                <input aria-label="New disk size in GB"
                                   className="input mono"
                                   type="number"
                                   min={Math.ceil(d.capacity_gb) + 1}

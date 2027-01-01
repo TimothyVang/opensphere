@@ -32,6 +32,7 @@ import { assertVcenterSafeId, xmlAllBlocks, xmlEscape, xmlTag, xmlUnescape } fro
 import type { VcenterSoapSession } from "../drivers/vcenter/types.js";
 import type { McpToolDef } from "../mcp/mcp-server.js";
 import type { AuthPrincipal } from "../sso/oidc.js";
+import { vmAccess } from "../sso/rbac.js";
 import {
   DRY_RUN_PROP,
   SAFE_ID_PROP,
@@ -296,17 +297,15 @@ function getRow(ctx: ParityServerContext, id: string): GuestExecResultRow | unde
   return rowFrom(ctx.db.prepare(`SELECT * FROM ${GUEST_EXEC_RESULTS_TABLE} WHERE id = ?`).get(id));
 }
 
-export function viewRow(r: GuestExecResultRow): GuestExecResult {
-  const argv = parseArgvJson(r.command);
+type GuestExecMetadata = Omit<GuestExecResult, "argv" | "stdout" | "stderr">;
+
+function guestMetadata(r: GuestExecResultRow): GuestExecMetadata {
   return {
     id: r.id,
     vm_id: r.vm_id,
     agent_kind: r.agent_kind,
-    argv,
     status: r.status,
-    exit_code: r.exit_code === null || r.exit_code === undefined ? null : Number(r.exit_code),
-    stdout: r.stdout,
-    stderr: r.stderr,
+    exit_code: r.exit_code,
     truncated: Number(r.truncated) === 1,
     actor: r.actor,
     task_id: r.task_id,
@@ -315,16 +314,33 @@ export function viewRow(r: GuestExecResultRow): GuestExecResult {
   };
 }
 
+export function viewRow(r: GuestExecResultRow): GuestExecResult {
+  return { ...guestMetadata(r), argv: parseArgvJson(r.command), stdout: r.stdout, stderr: r.stderr };
+}
+
 export function getGuestExec(ctx: ParityServerContext, id: string): GuestExecResult | null {
   const r = getRow(ctx, id);
   return r ? viewRow(r) : null;
 }
 
-export function listGuestExecs(ctx: ParityServerContext, vmId: string | undefined, limit = 20): GuestExecResult[] {
-  const rows = vmId
-    ? ctx.db.prepare(`SELECT * FROM ${GUEST_EXEC_RESULTS_TABLE} WHERE vm_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`).all(vmId, limit)
-    : ctx.db.prepare(`SELECT * FROM ${GUEST_EXEC_RESULTS_TABLE} ORDER BY started_at DESC, rowid DESC LIMIT ?`).all(limit);
-  return rows.map(rowFrom).filter((r): r is GuestExecResultRow => r !== undefined).map(viewRow);
+function isGuestTask(task: Record<string, unknown>): boolean {
+  return task.action === "guest.exec" || task.action === "guest.set_static_ip";
+}
+
+export function visibleTaskRow(task: Record<string, unknown>, principal: AuthPrincipal, canReadVm: (vmId: string) => boolean): Record<string, unknown> | null {
+  if (principal.role === "Administrator") return task;
+  if (task.target_type === "vm" && !canReadVm(String(task.target_id))) return null;
+  if (!isGuestTask(task)) return task;
+  const { detail: _detail, checkpoint_json: _checkpoint, result_json: _result, ...metadata } = task;
+  return metadata;
+}
+
+export function visibleTaskStatus(ctx: ParityServerContext, taskId: string, principal: AuthPrincipal): Record<string, unknown> {
+  const status = ctx.fleet.getTaskStatus(taskId);
+  const task = status.task as Record<string, unknown>;
+  const visible = visibleTaskRow(task, principal, vmAccess(ctx, principal));
+  if (!visible) throw new Error(`Task ${taskId} not found`);
+  return visible === task ? status : { task: visible };
 }
 
 function insertRow(ctx: ParityServerContext, t: ExecTarget, argv: string[], actor: string, taskId: string | null): string {
@@ -354,7 +370,7 @@ async function execRecorded(ctx: ParityServerContext, t: ExecTarget, argv: strin
     ctx.sso.recordAudit(actor, "guest.exec", String(t.vm.id), o.status === "exited" ? "success" : "error", {
       exec_id: id,
       agent: t.agent,
-      argv: argv.map((a) => a.slice(0, 200)).slice(0, 16),
+      argc: argv.length,
       status: o.status,
       exit_code: o.exit_code,
     });
@@ -362,7 +378,7 @@ async function execRecorded(ctx: ParityServerContext, t: ExecTarget, argv: strin
   } catch (err) {
     const msg = scrub(err instanceof Error ? err.message : String(err), t.creds);
     ctx.db.prepare(`UPDATE ${GUEST_EXEC_RESULTS_TABLE} SET status = 'failed', stderr = ?, finished_at = ? WHERE id = ?`).run(`[opensphere] ${msg}`.slice(0, 4000), new Date().toISOString(), id);
-    ctx.sso.recordAudit(actor, "guest.exec", String(t.vm.id), "error", { exec_id: id, agent: t.agent, argv: argv.map((a) => a.slice(0, 200)).slice(0, 16), error: msg.slice(0, 500) });
+    ctx.sso.recordAudit(actor, "guest.exec", String(t.vm.id), "error", { exec_id: id, agent: t.agent, argc: argv.length, status: "failed" });
     const e = err instanceof GuestSpawnError ? new GuestSpawnError(msg) : new Error(msg);
     throw e;
   }
@@ -441,8 +457,8 @@ async function hostdExec(t: ExecTarget, argv: string[], opts: ExecOptions): Prom
   // hostd reports "timeout" itself after timeout_sec; this deadline only guards against a hostd that never answers
   const deadline = Date.now() + (opts.timeout_sec + 30) * 1000;
   for (;;) {
-    const st = await hostdCall(t.host, "GET", `${route}/${pid}`);
-    if (st.status >= 400) throw new Error(String(st.json.error || `hostd HTTP ${st.status}`));
+    const st = await hostdCall(t.host, "GET", `${route}/${pid}`).catch((err: unknown) => ({ status: 599, json: { error: err instanceof Error ? err.message : String(err) } as Record<string, unknown> }));
+    if (st.status >= 400) throw new Error(`${String(st.json.error || `hostd HTTP ${st.status}`)}; the command may be still running in the guest (pid ${pid})`);
     if (st.json.status === "exited" || st.json.status === "timeout") {
       return {
         status: st.json.status,
@@ -789,7 +805,7 @@ export function startGuestExec(ctx: ParityServerContext, args: Record<string, un
     const id = insertRow(ctx, t, req.argv, actor, null);
     const o = simulateExec(t, req.argv, opts);
     ctx.db.prepare(`UPDATE ${GUEST_EXEC_RESULTS_TABLE} SET status = 'exited', exit_code = ?, stdout = ?, stderr = ?, truncated = ?, finished_at = ? WHERE id = ?`).run(o.exit_code, o.stdout, o.stderr, o.truncated ? 1 : 0, new Date().toISOString(), id);
-    ctx.sso.recordAudit(actor, "guest.exec", String(t.vm.id), "success", { exec_id: id, agent: t.agent, argv: req.argv.slice(0, 16), exit_code: o.exit_code, simulator: true });
+    ctx.sso.recordAudit(actor, "guest.exec", String(t.vm.id), "success", { exec_id: id, agent: t.agent, argc: req.argv.length, exit_code: o.exit_code, simulator: true });
     return { exec: getGuestExec(ctx, id)!, task_id: null };
   }
   const id = insertRow(ctx, t, req.argv, actor, null);
@@ -1039,7 +1055,7 @@ const GUEST_EXEC_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_guest_exec_status",
     title: "Guest command results",
-    description: "Read guest command results (exit_code, stdout, stderr, status) by exec_id, or the most recent ones of a VM.",
+    description: "Read guest execution status by exec_id or VM. Only Administrators see command arguments and output.",
     minRole: "Operator",
     mutating: false,
     tags: ["guest", "exec", "read"],
@@ -1081,14 +1097,31 @@ const GUEST_EXEC_TOOLS: McpToolDef[] = [
   },
 ];
 
-function statusResult(ctx: ParityServerContext, args: Record<string, unknown>): Record<string, unknown> {
+function statusResult(ctx: ParityServerContext, args: Record<string, unknown>, principal: AuthPrincipal) {
+  const canRead = vmAccess(ctx, principal);
+  const full = principal.role === "Administrator";
+  const view = full ? viewRow : guestMetadata;
+  const columns = full ? "*" : "id, vm_id, agent_kind, status, exit_code, truncated, actor, task_id, started_at, finished_at";
+  const select = `SELECT ${columns} FROM ${GUEST_EXEC_RESULTS_TABLE}`;
   if (typeof args.exec_id === "string") {
-    const r = getGuestExec(ctx, args.exec_id);
-    if (!r) throw new Error(`guest exec ${args.exec_id} not found`);
-    return { exec: r };
+    const row = rowFrom(ctx.db.prepare(`${select} WHERE id = ?`).get(args.exec_id));
+    if (!row || !canRead(row.vm_id)) throw Object.assign(new Error("Guest execution not found"), { status: 404 });
+    return { exec: view(row) };
   }
   const limit = Number.isInteger(args.limit) ? Number(args.limit) : 20;
-  const items = listGuestExecs(ctx, typeof args.vm_id === "string" ? args.vm_id : undefined, limit);
+  const vmId = typeof args.vm_id === "string" ? args.vm_id : undefined;
+  if (vmId && !canRead(vmId)) throw Object.assign(new Error("VM access denied"), { status: 403 });
+  const order = "ORDER BY started_at DESC, rowid DESC";
+  const rows = vmId
+    ? ctx.db.prepare(`${select} WHERE vm_id = ? ${order} LIMIT ?`).iterate(vmId, limit)
+    : ctx.db.prepare(`${select} ${order}${full ? " LIMIT ?" : ""}`).iterate(...(full ? [limit] : []));
+  const items: GuestExecMetadata[] = [];
+  for (const raw of rows) {
+    const row = rowFrom(raw);
+    if (!row || (!vmId && !canRead(row.vm_id))) continue;
+    items.push(view(row));
+    if (items.length >= limit) break;
+  }
   return { items, count: items.length };
 }
 
@@ -1113,7 +1146,7 @@ export const guestExecMcpModule: ParityMcpModule = {
     // Synchronous on purpose: the engine task is recorded inside this call so callToolAndWait waits for it.
     if (toolName === "opensphere_guest_exec") return scrubbedCall(args, () => startGuestExec(ctx, args, actor));
     if (toolName === "opensphere_guest_set_static_ip") return scrubbedCall(args, () => startStaticIp(ctx, args, actor));
-    if (toolName === "opensphere_guest_exec_status") return statusResult(ctx, args);
+    if (toolName === "opensphere_guest_exec_status") return statusResult(ctx, args, principal);
     return undefined;
   },
 };
@@ -1132,16 +1165,16 @@ export const guestExecRestHandler: ParityRestHandler = async (ctx, http) => {
   let body: Record<string, unknown> = {};
   try {
     if (execPath && method === "GET") {
-      if (!http.requireAuth("Operator")) return true;
-      const limit = Math.min(100, Math.max(1, Number(http.url.searchParams.get("limit")) || 20));
-      http.sendJson(200, { items: listGuestExecs(ctx, execPath[1], limit) });
+      const p = http.requireAuth("Operator");
+      if (!p) return true;
+      const limit = Math.min(100, Math.max(1, Math.trunc(Number(http.url.searchParams.get("limit"))) || 20));
+      http.sendJson(200, { items: statusResult(ctx, { vm_id: execPath[1], limit }, p).items });
       return true;
     }
     if (onePath && method === "GET") {
-      if (!http.requireAuth("Operator")) return true;
-      const r = getGuestExec(ctx, onePath[1]!);
-      if (!r) http.sendProblem(404, "Not Found", `guest exec ${onePath[1]} not found`);
-      else http.sendJson(200, r);
+      const p = http.requireAuth("Operator");
+      if (!p) return true;
+      http.sendJson(200, statusResult(ctx, { exec_id: onePath[1] }, p).exec);
       return true;
     }
     if ((execPath || ipPath) && method === "POST") {
@@ -1170,7 +1203,9 @@ export const guestExecRestHandler: ParityRestHandler = async (ctx, http) => {
     return true;
   } catch (err) {
     const creds = typeof body.guest_password === "string" ? { username: "", password: body.guest_password } : null;
-    http.sendProblem(400, "Bad Request", scrub(sanitizeParityError(err), creds));
+    const status = err instanceof Error && "status" in err ? err.status : undefined;
+    http.sendProblem(status === 403 || status === 404 ? status : 400,
+      status === 403 ? "Forbidden" : status === 404 ? "Not Found" : "Bad Request", scrub(sanitizeParityError(err), creds));
     return true;
   }
 };

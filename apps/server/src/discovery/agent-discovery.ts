@@ -8,7 +8,7 @@
  */
 import { MCP_TOOLS, ALL_PROTOCOL_VERSIONS } from "../mcp/mcp-server.js";
 
-export const MCP_SERVER_NAME = "io.github.timothyvang/opensphere";
+export const MCP_SERVER_NAME = "io.github.TimothyVang/opensphere";
 export const OPENSPHERE_VERSION = "3.0.0";
 export const SERVER_CARD_MEDIA_TYPE = "application/mcp-server-card+json";
 export const ARAZZO_MEDIA_TYPE = "application/vnd.oai.workflows+json";

@@ -350,13 +350,13 @@ export function DatastoreBrowserView({
           </div>
         </div>
 
-        <table className="table">
+        <table className="table stack">
           <thead>
             <tr>
               <th>Name</th>
+              <th>Status</th>
               <th>Host</th>
               <th>Type</th>
-              <th>Status</th>
               <th>Capacity / Free</th>
               <th>Mount URL</th>
               <th>Actions</th>
@@ -392,21 +392,21 @@ export function DatastoreBrowserView({
                     <td>
                       <strong>{String(ds.name)}</strong>
                     </td>
-                    <td style={{ color: "var(--fg-secondary)" }}>
-                      {hostObj ? String(hostObj.name) : "Cluster-wide"}
-                    </td>
-                    <td>
-                      <span className="badge neutral mono">{String(ds.ds_type ?? "VMFS")}</span>
-                    </td>
-                    <td>
+                    <td data-label="Status">
                       <span className={`badge ${accessible ? "ok" : "err"}`}>
                         {accessible ? "Accessible" : "Inaccessible"}
                       </span>
                     </td>
-                    <td style={{ minWidth: 190 }}>
+                    <td data-label="Host" style={{ color: "var(--fg-secondary)" }}>
+                      {hostObj ? String(hostObj.name) : "Cluster-wide"}
+                    </td>
+                    <td data-label="Type">
+                      <span className="badge neutral mono">{String(ds.ds_type ?? "VMFS")}</span>
+                    </td>
+                    <td data-label="Capacity / Free" style={{ minWidth: 190 }}>
                       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                         <div className="between mono" style={{ fontSize: 12 }}>
-                          <span>{freeGb} GiB free</span>
+                          <span>{usedPct}% used · {freeGb} GiB free</span>
                           <span style={{ color: "var(--fg-muted)" }}>{capGb} GiB total</span>
                         </div>
                         <div
@@ -427,7 +427,7 @@ export function DatastoreBrowserView({
                         </div>
                       </div>
                     </td>
-                    <td className="mono" style={{ fontSize: 12, color: "var(--fg-secondary)" }}>
+                    <td data-label="Mount URL" className="mono" style={{ fontSize: 12, color: "var(--fg-secondary)" }}>
                       {String(ds.mount_path || "—")}
                     </td>
                     <td>
@@ -456,7 +456,7 @@ export function DatastoreBrowserView({
           </div>
         </div>
 
-        <table className="table">
+        <table className="table stack">
           <thead>
             <tr>
               <th>Name</th>
@@ -484,19 +484,19 @@ export function DatastoreBrowserView({
                     <td>
                       <strong>{String(net.name)}</strong>
                     </td>
-                    <td style={{ color: "var(--fg-secondary)" }}>
+                    <td data-label="Host" style={{ color: "var(--fg-secondary)" }}>
                       {hostObj ? String(hostObj.name) : "Cluster-wide"}
                     </td>
-                    <td>
+                    <td data-label="Portgroup Type">
                       <span
                         className={`badge ${netType === "DISTRIBUTED_PORTGROUP" ? "ok" : "neutral"} mono`}
                       >
                         {netType}
                       </span>
                     </td>
-                    <td className="mono">{String(net.switch_name || "vSwitch0")}</td>
-                    <td className="mono">{vlanId > 0 ? `VLAN ${vlanId}` : "Untagged (0)"}</td>
-                    <td className="mono" style={{ color: "var(--fg-secondary)" }}>
+                    <td data-label="Switch" className="mono">{String(net.switch_name || "vSwitch0")}</td>
+                    <td data-label="VLAN" className="mono">{vlanId > 0 ? `VLAN ${vlanId}` : "Untagged (0)"}</td>
+                    <td data-label="CIDR" className="mono" style={{ color: "var(--fg-secondary)" }}>
                       {String(net.cidr || "0.0.0.0/0")}
                     </td>
                   </tr>
@@ -575,7 +575,7 @@ export function DatastoreBrowserView({
             </button>
             {isAdmin && (
               <>
-                <input
+                <input aria-label="File to upload"
                   ref={fileInputRef}
                   type="file"
                   style={{ display: "none" }}
@@ -642,7 +642,7 @@ export function DatastoreBrowserView({
               })}
             </div>
 
-            <table className="table">
+            <table className="table stack">
               <thead>
                 <tr>
                   <th>Name</th>
@@ -685,11 +685,11 @@ export function DatastoreBrowserView({
                             </span>
                           )}
                         </td>
-                        <td>
+                        <td data-label="Type">
                           <span className="badge neutral mono">{entry.file_type}</span>
                         </td>
-                        <td className="mono">{entry.is_folder ? "—" : formatBytes(entry.size_bytes)}</td>
-                        <td className="mono" style={{ color: "var(--fg-secondary)", fontSize: 12 }}>
+                        <td data-label="Size" className="mono">{entry.is_folder ? "—" : formatBytes(entry.size_bytes)}</td>
+                        <td data-label="Modified" className="mono" style={{ color: "var(--fg-secondary)", fontSize: 12 }}>
                           {entry.modified ?? "—"}
                         </td>
                         <td>

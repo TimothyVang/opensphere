@@ -189,6 +189,23 @@ export function formatAuditCef(ev: Record<string, unknown>): string {
   return `CEF:0|OpenSphere|ControlPlane|3.0.0|${esc(ev.action)}|${esc(ev.action)}|${sev}|src=${esc(ev.ip)} suser=${esc(ev.actor)} cs1Label=resource cs1=${esc(ev.resource)} cs2Label=tenant cs2=${esc(ev.tenant_id ?? "default")} outcome=${esc(ev.outcome)} rt=${esc(ev.timestamp)}`;
 }
 
+export function vmAccess(ctx: Pick<ParityServerContext, "db" | "rbac">, principal: AuthPrincipal) {
+  if (principal.role === "Administrator") return () => true;
+  const rbac = ctx.rbac ?? new EnterpriseRbacService(ctx.db);
+  const tenant = ctx.db.prepare("SELECT tenant_id FROM vms WHERE id = ?");
+  return (vmId: string, permissions: string | readonly string[] = "vm.read") => {
+    const row = tenant.get(vmId);
+    if (!row) return false;
+    const resource: ResourceRef = { scopeType: "vm", scopeId: vmId, vmId, tenantId: String(row.tenant_id || "default") };
+    return typeof permissions === "string"
+      ? rbac.authorize(principal, permissions, resource)
+      : permissions.some((permission) => rbac.authorize(principal, permission, resource));
+  };
+}
+
+export const CONSOLE_PERMISSIONS = ["vm.console.open", "console.open"] as const;
+export const CONSOLE_VIEW_PERMISSIONS = [...CONSOLE_PERMISSIONS, "console.view_only"] as const;
+
 export class EnterpriseRbacService {
   constructor(private readonly db: DatabaseSync) {
     this.ensureBuiltinRoles();

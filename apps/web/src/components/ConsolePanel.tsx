@@ -247,13 +247,15 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
   const ratioText = stats && stats.compressionRatio > 0 ? `${stats.compressionRatio.toFixed(1)}×` : "—";
 
   const [moreOpen, setMoreOpen] = useState(false);
+  // A whole desktop scaled to a phone is unreadable, so phones start at the guest's own size.
+  const [actualSize, setActualSize] = useState(() => window.matchMedia("(max-width: 640px)").matches);
   return (
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div className="between" style={{ flexWrap: "nowrap", gap: 10 }}>
-        <div className="row" style={{ flexWrap: "nowrap", minWidth: 0, gap: 8 }}>
+      <div className="between os-console-bar">
+        <div className="row os-console-status" style={{ gap: 8 }}>
           <span className={`dot ${state === "connected" ? "ok" : state === "error" ? "err" : "warn"}`} />
           <strong style={{ fontSize: 14, letterSpacing: "-0.015em", whiteSpace: "nowrap" }}>{vm.name}</strong>
-          <div className="os-console-telemetry" style={{ overflow: "hidden" }}>
+          <div className="os-console-telemetry">
             <span className={encBadgeClass} data-testid="rfb-encoding-badge">
               RFB 3.8 · {encLabel}
             </span>
@@ -262,14 +264,14 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
                 <span className="os-console-badge os-console-badge--zrle" data-testid="rfb-compression-badge" title="Raw framebuffer bytes vs compressed wire bytes">
                   <Gauge size={11} /> {ratioText} saved
                 </span>
-                <span className="os-console-metric" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <span className="os-console-metric">
                   {stats.width}×{stats.height} · {stats.fps} fps · {stats.kbps} kbps
                 </span>
               </>
             )}
           </div>
         </div>
-        <div className="row" style={{ flexWrap: "nowrap", gap: 6, flexShrink: 0 }}>
+        <div className="row os-console-actions">
           <button
             type="button"
             className={`btn ${viewOnly ? "primary" : ""}`}
@@ -298,7 +300,7 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
               <Disc size={13} aria-hidden="true" /> Local .ISO
             </button>
           )}
-          <select
+          <select aria-label="Screen encoding"
             className="select mono"
             style={{ fontSize: 11.5, padding: "5px 8px" }}
             value={encodingMode}
@@ -311,6 +313,14 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
             <option value="zlib">Zlib</option>
             <option value="raw">Raw</option>
           </select>
+          <button
+            className="btn"
+            aria-pressed={actualSize}
+            onClick={() => setActualSize((v) => !v)}
+            title={actualSize ? "Scale the guest screen to fit" : "Show the guest screen at its own size and scroll around it"}
+          >
+            Actual size
+          </button>
           <button className="btn" onClick={handleScreenshot} title="Save PNG screenshot" aria-label="Save screenshot">
             <Camera size={13} />
           </button>
@@ -356,17 +366,28 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
       {error && <div className="badge err" style={{ borderRadius: 6, padding: "6px 10px" }}>{error}</div>}
       {isoNotice && <div className="badge ok mono" style={{ padding: "5px 10px" }}>{isoNotice}</div>}
 
+      {actualSize && (
+        <p className="os-console-pan-hint">
+          {viewOnly || window.matchMedia("(pointer: coarse)").matches
+            ? "Scroll or swipe to see the rest of the desktop."
+            : "Swipe sideways, hold Shift and scroll, or use the scrollbars to see the rest of the desktop. Plain scrolling goes to the VM."}
+        </p>
+      )}
       {/* Fill the viewport below the toolbar so a real guest desktop (often 1080p+) is shown at a usable size. */}
-      <div ref={hostRef} style={{ height: "max(506px, calc(100dvh - 340px))", width: "100%", pointerEvents: viewOnly ? "none" : "auto" }} />
+      <div
+        className={`os-console-viewport ${actualSize ? "actual-size" : ""} ${viewOnly ? "view-only" : ""}`}
+        style={{ "--guest-ratio": stats && stats.height > 0 ? `${stats.width} / ${stats.height}` : "4 / 3" } as React.CSSProperties}
+      >
+        <div ref={hostRef} className="os-console-mount" />
+      </div>
 
-      <form className="row" onSubmit={handleSendCmd}>
-        <input
+      <form className="row os-console-command" onSubmit={handleSendCmd}>
+        <input aria-label="Text to send to the VM"
           className="input mono"
-          style={{ flex: 1 }}
           placeholder={
             onAskAi
-              ? "Type a command and Send it into the VM, or ask a question about this VM and press Ask AI…"
-              : "Click the screen to type directly, or type text here and Send to type it into the VM followed by Enter…"
+              ? "Command for the VM, or question for the assistant"
+              : "Text to type into the VM"
           }
           value={cmdInput}
           onChange={(e) => setCmdInput(e.target.value)}
@@ -377,9 +398,12 @@ export function ConsolePanel({ vm, token, onAskAi }: ConsolePanelProps) {
           </button>
         )}
         <button type="submit" className="btn primary" disabled={viewOnly}>
-          <Send size={13} /> Send input
+          <Send size={13} /> Send + Enter
         </button>
       </form>
+      <p style={{ margin: 0, fontSize: 12, color: "var(--fg-muted)" }}>
+        Send + Enter types the text into <strong>{vm.name}</strong> and presses Enter.{onAskAi ? " Ask Assistant sends it to the assistant instead; the VM does not receive it." : ""}
+      </p>
     </div>
   );
 }

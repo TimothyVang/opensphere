@@ -43,6 +43,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
     filename: string;
   } | null>(null);
   const [retentionCount, setRetentionCount] = useState("3");
+  const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
@@ -63,7 +64,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
   }
 
   useEffect(() => {
-    load();
+    load().finally(() => setLoaded(true));
   }, [selectedCluster, token]);
 
   async function runDrs() {
@@ -158,6 +159,8 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
   const recs = (drs?.recommendations as Array<Record<string, unknown>> | undefined) || [];
   const hostLoads = (drs?.host_loads as Array<Record<string, unknown>> | undefined) || [];
 
+  if (!loaded) return <div className="card os-gen-muted os-view-loading" role="status">Loading view…</div>;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {notice && <div className={`badge ${notice.startsWith("Error") || notice.toLowerCase().includes("failed") ? "err" : "ok"}`} style={{ borderRadius: 6, padding: "8px 12px" }}>{notice}</div>}
@@ -167,7 +170,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           <div className="row">
             <Cpu size={16} />
             <strong>OpenDRS &amp; OpenHA Cluster Engine</strong>
-            <select className="select" value={selectedCluster} onChange={(e) => setSelectedCluster(e.target.value)}>
+            <select aria-label="Cluster" className="select" value={selectedCluster} onChange={(e) => setSelectedCluster(e.target.value)}>
               {clusters.map((c) => (
                 <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>
               ))}
@@ -185,7 +188,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           )}
         </div>
 
-        <table className="table">
+        <table className="table stack">
           <thead><tr><th>Host</th><th>Driver</th><th>VMs</th><th>Allocated vCPU</th><th>Allocated RAM</th><th>Score</th><th>HA</th></tr></thead>
           <tbody>
             {hosts.filter((h) => h.cluster_id === selectedCluster).map((h) => {
@@ -197,12 +200,12 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
                     <span className={`dot ${failed ? "err" : "ok"}`} style={{ display: "inline-block", marginRight: 8 }} />
                     <strong className="mono">{String(h.name)}</strong>
                   </td>
-                  <td><span className="badge neutral mono">{String(h.driver)}</span></td>
-                  <td className="mono">{String(load?.vm_count ?? 0)}</td>
-                  <td className="mono">{String(load?.allocated_vcpus ?? 0)} / {String(h.cpu_cores)}</td>
-                  <td className="mono">{Math.round(Number(load?.allocated_mem_mb ?? 0) / 1024)} / {Math.round(Number(h.memory_mb) / 1024)} GiB</td>
-                  <td className="mono">{String(load?.utilization_score ?? 0)}%</td>
-                  <td>
+                  <td data-label="Driver"><span className="badge neutral mono">{String(h.driver)}</span></td>
+                  <td data-label="VMs" className="mono">{String(load?.vm_count ?? 0)}</td>
+                  <td data-label="Allocated vCPU" className="mono">{String(load?.allocated_vcpus ?? 0)} / {String(h.cpu_cores)}</td>
+                  <td data-label="Allocated RAM" className="mono">{Math.round(Number(load?.allocated_mem_mb ?? 0) / 1024)} / {Math.round(Number(h.memory_mb) / 1024)} GiB</td>
+                  <td data-label="Score" className="mono">{String(load?.utilization_score ?? 0)}%</td>
+                  <td data-label="HA">
                     {h.driver === "esxi-bridge" ? (
                       <span className="badge neutral">vSphere HA</span>
                     ) : failed ? (
@@ -234,9 +237,8 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           </div>
         )}
 
-        <div className="row" style={{ fontSize: 12, color: "var(--fg-muted)" }}>
+        <div className="row" style={{ fontSize: 12, color: "var(--fg-muted)", gap: "4px 20px" }}>
           <span>Resource Pools: {pools.map((p) => String(p.name)).join(", ") || "None"}</span>
-          <span>·</span>
           <span>Affinity Rules: {affinity.map((a) => `${String(a.name)} (${String(a.rule_type)})`).join(", ") || "None"}</span>
         </div>
       </div>
@@ -275,14 +277,22 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           </tbody>
         </table>
 
-        <form className="row" onSubmit={testPacket}>
-          <input className="input mono" value={pktSrc} onChange={(e) => setPktSrc(e.target.value)} placeholder="Src IP" style={{ width: 140 }} />
-          <input className="input mono" value={pktDst} onChange={(e) => setPktDst(e.target.value)} placeholder="Dst IP" style={{ width: 140 }} />
-          <input className="input mono" value={pktPort} onChange={(e) => setPktPort(e.target.value)} placeholder="Port" style={{ width: 72 }} />
-          <select className="select" value={pktDir} onChange={(e) => setPktDir(e.target.value as "INGRESS" | "EGRESS")}>
-            <option value="EGRESS">EGRESS</option>
-            <option value="INGRESS">INGRESS</option>
-          </select>
+        <form className="row os-labeled-row" onSubmit={testPacket}>
+          <label>Source IP
+            <input className="input mono" value={pktSrc} onChange={(e) => setPktSrc(e.target.value)} style={{ width: 140 }} />
+          </label>
+          <label>Destination IP
+            <input className="input mono" value={pktDst} onChange={(e) => setPktDst(e.target.value)} style={{ width: 140 }} />
+          </label>
+          <label>Destination port
+            <input className="input mono" inputMode="numeric" value={pktPort} onChange={(e) => setPktPort(e.target.value)} style={{ width: 100 }} />
+          </label>
+          <label>Direction
+            <select className="select" value={pktDir} onChange={(e) => setPktDir(e.target.value as "INGRESS" | "EGRESS")}>
+              <option value="EGRESS">EGRESS</option>
+              <option value="INGRESS">INGRESS</option>
+            </select>
+          </label>
           <button type="submit" className="btn">Test Packet Policy</button>
           {pktEval && (
             <span className={`badge ${pktEval.action === "ALLOW" ? "ok" : "err"}`}>
@@ -324,7 +334,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
           </div>
           <div className="row">
             <span style={{ fontSize: 12, color: "var(--fg-muted)" }}>Keep newest:</span>
-            <input
+            <input aria-label="Recovery points to keep"
               className="input mono"
               type="number"
               min={1}
@@ -341,16 +351,16 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
         {backups.length === 0 ? (
           <div style={{ color: "var(--fg-muted)", fontSize: 12.5 }}>No backups yet — capture one from any VM in the Fleet tab.</div>
         ) : (
-          <table className="table">
+          <table className="table stack">
             <thead><tr><th>VM</th><th>Policy</th><th>Size</th><th>SHA-256</th><th>Created</th><th></th></tr></thead>
             <tbody>
               {backups.map((b) => (
                 <tr key={String(b.id)}>
                   <td><strong>{String(b.vm_name)}</strong></td>
-                  <td className="mono">{String(b.policy)}</td>
-                  <td className="mono">{String(b.size_mb)} MB</td>
-                  <td className="mono" style={{ fontSize: 11 }}>{String(b.sha256).slice(0, 18)}…</td>
-                  <td className="mono" style={{ fontSize: 12 }}>{String(b.created_at).slice(0, 19).replace("T", " ")}</td>
+                  <td data-label="Policy" className="mono">{String(b.policy)}</td>
+                  <td data-label="Size" className="mono">{String(b.size_mb)} MB</td>
+                  <td data-label="SHA-256" className="mono" style={{ fontSize: 11 }}>{String(b.sha256).slice(0, 18)}…</td>
+                  <td data-label="Created" className="mono" style={{ fontSize: 12 }}>{String(b.created_at).slice(0, 19).replace("T", " ")}</td>
                   <td>
                     <button
                       className="btn"

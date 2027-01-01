@@ -299,7 +299,7 @@ export function OvfBackupModal({
             <span className="section-label" style={{ padding: 0 }}>
               Package Archive (.ova USTAR or .ovf XML)
             </span>
-            <input
+            <input aria-label="Package archive"
               ref={fileInputRef}
               type="file"
               accept=".ova,.ovf,.xml,application/x-tar,application/xml,text/xml"

@@ -15,6 +15,27 @@ Both protocols call the full RBAC-scoped tool catalog through one code path (`Op
 - Token-efficient reads: `opensphere_inventory` defaults to `detail: "summary"`; `opensphere_list_vms` supports `power_state`/`host_id`/`name_contains` filters, `fields` projection, and `limit`/`cursor` paging.
 - `dry_run: true` checks every referenced entity and returns `{valid, errors, warnings, plan}` without changing anything.
 
+### Fleet missions
+
+Page `opensphere_fleet_health` with `limit` and `cursor` until `next_cursor` is null. Use `opensphere_propose_fleet_mission` with `dry_run: true` first, then omit `dry_run` to submit the reviewed parameters. A proposal does not execute. There is no approval tool: an administrator approves in the console and enters their password. Poll `opensphere_fleet_status` with `mission_id` for each worker’s evidence. A worker in state `unknown` has an unconfirmed driver outcome: do not retry it, ask an administrator to check the VM and release it. Existing individual tools retain their own authorization; mission approval is not a blanket policy on all VM operations.
+
+```json
+{
+  "action": "guest",
+  "vm_ids": ["vm-101", "vm-103"],
+  "assignments": [
+    {"vm_id": "vm-101", "command": ["echo", "job-a"]},
+    {"vm_id": "vm-103", "command": ["echo", "job-b"]}
+  ],
+  "verify_command": ["hostname"],
+  "checkpoint": true,
+  "concurrency": 1,
+  "dry_run": true
+}
+```
+
+Alternatively supply one `command` for all targets. Other actions: `inspect`, `start`, `shutdown`, `snapshot` and `restore` (last two require `snapshot_name`). The web workspace reads `GET /api/v1/fleet-operator`, submits plans to `POST /api/v1/fleet-operator/propose` and uses `POST /api/v1/fleet-operator/control` for [administrator controls](OPERATIONS.md#mission-control). The `approve`, `resume`, `release` and `resolve` controls also need `confirm_password`, plus `confirm_totp_code` when the administrator has TOTP enrolled. Agents cannot use this endpoint.
+
 ### Host services
 
 - **Host services on OpenSphere bare-metal hosts (`hostd` driver):** these tools are also A2A skills.

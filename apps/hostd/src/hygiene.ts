@@ -36,6 +36,7 @@ export interface Qcow2Snapshot {
   id: string;
   name: string;
   created_at: string;
+  date_nsec: number;
   vm_state_bytes: number;
 }
 
@@ -97,6 +98,7 @@ export function readQcow2Info(file: string): Qcow2Info | null {
           id: table.subarray(idStart, nameStart).toString("utf-8"),
           name: table.subarray(nameStart, end).toString("utf-8"),
           created_at: new Date(dateSec * 1000).toISOString(),
+          date_nsec: table.readUInt32BE(off + 20),
           vm_state_bytes: Math.max(vmState32, vmStateLarge),
         });
         off = end + ((8 - (end % 8)) % 8);

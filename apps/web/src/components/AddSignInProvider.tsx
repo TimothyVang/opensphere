@@ -66,44 +66,44 @@ export function AddSignInProvider(props: { headers: Record<string, string>; onSa
       </div>
       <div style={{ fontSize: 12, color: "var(--fg-muted)" }}>{meta.help}</div>
       <div className="field">
-        <label>Redirect / callback URL to register with the provider</label>
-        <input className="input mono" readOnly value={callback} onFocus={(e) => e.currentTarget.select()} />
+        <label htmlFor="add-sign-in-provider-redirect-callback-url-to-register-with-the-provider">Redirect / callback URL to register with the provider</label>
+        <input id="add-sign-in-provider-redirect-callback-url-to-register-with-the-provider" className="input mono" readOnly value={callback} onFocus={(e) => e.currentTarget.select()} />
       </div>
       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <div className="field" style={{ flex: 1, minWidth: 140 }}>
-          <label>ID (in the callback URL)</label>
-          <input className="input mono" value={id} onChange={(e) => setId(e.target.value.replace(/[^A-Za-z0-9_-]/g, ""))} />
+          <label htmlFor="add-sign-in-provider-id">ID (in the callback URL)</label>
+          <input id="add-sign-in-provider-id" className="input mono" value={id} onChange={(e) => setId(e.target.value.replace(/[^A-Za-z0-9_-]/g, ""))} />
         </div>
         <div className="field" style={{ flex: 1, minWidth: 140 }}>
-          <label>Button name</label>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+          <label htmlFor="add-sign-in-provider-button-name">Button name</label>
+          <input id="add-sign-in-provider-button-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
       </div>
       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <div className="field" style={{ flex: 1, minWidth: 200 }}>
-          <label>Client ID</label>
-          <input className="input mono" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+          <label htmlFor="add-sign-in-provider-client-id">Client ID</label>
+          <input id="add-sign-in-provider-client-id" className="input mono" value={clientId} onChange={(e) => setClientId(e.target.value)} />
         </div>
         <div className="field" style={{ flex: 1, minWidth: 200 }}>
-          <label>Client secret</label>
-          <input className="input mono" type="password" autoComplete="off" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+          <label htmlFor="add-sign-in-provider-client-secret">Client secret</label>
+          <input id="add-sign-in-provider-client-secret" className="input mono" type="password" autoComplete="off" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
         </div>
       </div>
       {type === "microsoft" && (
         <div className="field">
-          <label>Tenant id or domain (single tenant)</label>
-          <input className="input mono" placeholder="contoso.onmicrosoft.com" value={tenant} onChange={(e) => setTenant(e.target.value)} />
+          <label htmlFor="add-sign-in-provider-tenant-id-or-domain">Tenant id or domain (single tenant)</label>
+          <input id="add-sign-in-provider-tenant-id-or-domain" className="input mono" placeholder="contoso.onmicrosoft.com" value={tenant} onChange={(e) => setTenant(e.target.value)} />
         </div>
       )}
       {type === "oidc" && (
         <div className="field">
-          <label>Issuer URL</label>
-          <input className="input mono" placeholder="https://idp.example.com/realms/main" value={issuer} onChange={(e) => setIssuer(e.target.value)} />
+          <label htmlFor="add-sign-in-provider-issuer-url">Issuer URL</label>
+          <input id="add-sign-in-provider-issuer-url" className="input mono" placeholder="https://idp.example.com/realms/main" value={issuer} onChange={(e) => setIssuer(e.target.value)} />
         </div>
       )}
       <div className="field">
-        <label>Who may sign in (one per line or comma separated; optional “=Role”)</label>
-        <textarea
+        <label htmlFor="add-sign-in-provider-who-may-sign-in">Who may sign in (one per line or comma separated; optional “=Role”)</label>
+        <textarea id="add-sign-in-provider-who-may-sign-in"
           className="input mono"
           rows={3}
           placeholder={"you@example.com=Administrator\n@yourcompany.com=Operator\ngithub:yourlogin=Administrator"}
@@ -116,8 +116,8 @@ export function AddSignInProvider(props: { headers: Record<string, string>; onSa
       </div>
       <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
         <div className="field">
-          <label>Role when an entry names none</label>
-          <select className="input" value={defaultRole} onChange={(e) => setDefaultRole(e.target.value)}>
+          <label htmlFor="add-sign-in-provider-role-when-an-entry-names-none">Role when an entry names none</label>
+          <select id="add-sign-in-provider-role-when-an-entry-names-none" className="input" value={defaultRole} onChange={(e) => setDefaultRole(e.target.value)}>
             {["ReadOnly", "ConsoleOnly", "Operator", "Administrator"].map((r) => <option key={r}>{r}</option>)}
           </select>
         </div>

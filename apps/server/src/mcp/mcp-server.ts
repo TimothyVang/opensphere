@@ -12,6 +12,8 @@ import crypto from "node:crypto";
  */
 import type { AuthPrincipal, Role, SsoService } from "../sso/oidc.js";
 import { hasRole } from "../sso/oidc.js";
+import { CONSOLE_PERMISSIONS, CONSOLE_VIEW_PERMISSIONS, vmAccess } from "../sso/rbac.js";
+import { visibleTaskStatus } from "../virtualization/guest-exec.js";
 import type { FleetEngine, PowerAction, VmRow } from "../virtualization/engine.js";
 import type { ClusterScheduler } from "../virtualization/scheduler.js";
 import type { SdnAndDataProtection } from "../virtualization/sdn.js";
@@ -27,6 +29,7 @@ import { BrowserBridge } from "../browser/browser-bridge.js";
 import { buildParityServerContext, type ParityServerContext } from "../virtualization/parity-context.js";
 import { parseEsxiMigrationOptions } from "../drivers/esxi-to-kvm.js";
 import { PARITY_MCP_MODULES } from "../virtualization/parity-registry.js";
+import { agentTargetIds, checkAgentWrite } from "../virtualization/fleet-operator.js";
 import { createRealOrSimBackup, exportVmOvaRealOrSim, pruneBackupsWithArchives } from "../virtualization/vcenter-ovf-backup.js";
 import { migrateEsxiToEsxiVm } from "../virtualization/vcenter-relocate.js";
 
@@ -106,7 +109,7 @@ const TOOL_ALIASES: Record<string, string> = {
 };
 
 export function resolveToolName(raw: string): string {
-  return TOOL_ALIASES[raw] ?? raw;
+  return Object.hasOwn(TOOL_ALIASES, raw) ? TOOL_ALIASES[raw]! : raw;
 }
 
 const NO_ARGS: JsonSchema = { type: "object", properties: {}, additionalProperties: false };
@@ -1548,6 +1551,10 @@ export class OpenSphereMcpHandler {
       if (ev.type === "task.updated" && task?.status === "running" && typeof task.id === "string" && !running.includes(task.id)) running.push(task.id);
     });
     try {
+      if (def.mutating && a.dry_run !== true && name !== "opensphere_propose_fleet_mission") {
+        const ctx = this.pctx();
+        checkAgentWrite(ctx, agentTargetIds(ctx, a.name_pattern ? { ...a, vm_ids: this.resolveVmSelection(a) } : a));
+      }
       const out = def.mutating && a.dry_run === true ? this.planDryRun(name, a, principal) : this.execute(name, a, principal);
       // detached tools return their task id and are followed with opensphere_task_status, not awaited here
       const wait = running.length && !DETACHED_TOOLS.has(name) ? { driverTasks: running } : {};
@@ -1776,7 +1783,7 @@ export class OpenSphereMcpHandler {
           actor,
         );
       case "opensphere_task_status":
-        return this.fleet.getTaskStatus(String(args.task_id));
+        return visibleTaskStatus(this.pctx(), String(args.task_id), principal);
       case "opensphere_export_vm_ova_info": {
         const vmId = String(args.vm_id);
         if (this.vmHostDriver(vmId) === "esxi-bridge") {
@@ -1800,6 +1807,8 @@ export class OpenSphereMcpHandler {
       case "opensphere_acquire_console_ticket": {
         const vmId = String(args.vm_id);
         const viewOnly = args.view_only === true || principal.role === "ReadOnly";
+        if (!this.fleet.getVm(vmId)) throw new Error("VM not found");
+        if (!vmAccess(this.pctx(), principal)(vmId, viewOnly ? CONSOLE_VIEW_PERMISSIONS : CONSOLE_PERMISSIONS)) throw new Error("VM access denied");
         const issued = this.tickets.issue(vmId, principal.sub, actor, 60, { viewOnly });
         this.prefetchConsoleBackend?.(issued.ticket, vmId);
         return issued;

@@ -225,25 +225,18 @@ async function fetchSnapshotTreeInSession(
 async function resolveSnapshotMoRefInSession(
   soap: VcenterSoapSession,
   vmRef: string,
-  snapRefOrName: string,
+  needle: string,
+  byName: boolean,
 ): Promise<string> {
-  const needle = String(snapRefOrName ?? "").trim();
-  if (!needle) {
-    throw new Error("Snapshot identifier must not be empty");
-  }
   const tree = await fetchSnapshotTreeInSession(soap, vmRef);
-  const byExternalId = tree.snapshots.find((s) => s.external_id === needle);
-  if (byExternalId) {
-    return assertVcenterSafeId(byExternalId.external_id, "snapshot MoRef");
+  const matches = tree.snapshots.filter((s) => (byName ? s.name : s.external_id) === needle);
+  if (matches.length === 0) {
+    throw new Error(`snapshot ${byName ? "name" : "reference"} "${needle}" not found on ${vmRef}`);
   }
-  const byName = tree.snapshots.filter((s) => s.name === needle);
-  if (byName.length === 0) {
-    throw new Error(`snapshot "${needle}" not found on ${vmRef}`);
+  if (matches.length > 1) {
+    throw new Error(`${matches.length} snapshots match "${needle}" on ${vmRef}; refusing to guess`);
   }
-  if (byName.length > 1) {
-    throw new Error(`${byName.length} snapshots named "${needle}" on ${vmRef}; refusing to guess`);
-  }
-  return assertVcenterSafeId(byName[0]!.external_id, "snapshot MoRef");
+  return assertVcenterSafeId(matches[0]!.external_id, "snapshot MoRef");
 }
 
 function extractTaskRef(taskResponseXml: string, opName: string): string {
@@ -340,11 +333,12 @@ export async function revertVmSnapshot(
   transport: VcenterTransport,
   host: HypervisorHost,
   vm: HypervisorVmSpec,
-  snapRefOrName: string,
+  snapshot: string | { name: string },
   suppressPowerOn = false,
 ): Promise<DriverExecutionResult> {
   const vmRef = transport.vmRef(vm);
-  const target = String(snapRefOrName ?? "").trim();
+  const byName = typeof snapshot !== "string";
+  const target = (byName ? snapshot.name : snapshot).trim();
   if (!target || /[\r\n\0]/.test(target)) {
     throw new Error("Invalid snapshot target");
   }
@@ -366,7 +360,7 @@ export async function revertVmSnapshot(
 
   try {
     const out = await transport.withSoap(host, async (soap) => {
-      const snapRef = await resolveSnapshotMoRefInSession(soap, vmRef, target);
+      const snapRef = await resolveSnapshotMoRefInSession(soap, vmRef, target, byName);
       const suppressXml = suppressPowerOn ? "<vim25:suppressPowerOn>true</vim25:suppressPowerOn>" : "";
       const taskXml = await soap.call(
         `<vim25:RevertToSnapshot_Task><vim25:_this type="VirtualMachineSnapshot">${xmlEscape(snapRef)}</vim25:_this>${suppressXml}</vim25:RevertToSnapshot_Task>`,
@@ -391,11 +385,12 @@ export async function deleteVmSnapshotWithOptions(
   transport: VcenterTransport,
   host: HypervisorHost,
   vm: HypervisorVmSpec,
-  snapRefOrName: string,
+  snapshot: string | { name: string },
   opts: SnapshotDeleteOptions = {},
 ): Promise<DriverExecutionResult> {
   const vmRef = transport.vmRef(vm);
-  const target = String(snapRefOrName ?? "").trim();
+  const byName = typeof snapshot !== "string";
+  const target = (byName ? snapshot.name : snapshot).trim();
   if (!target || /[\r\n\0]/.test(target)) {
     throw new Error("Invalid snapshot target");
   }
@@ -424,7 +419,7 @@ export async function deleteVmSnapshotWithOptions(
 
   try {
     const out = await transport.withSoap(host, async (soap) => {
-      const snapRef = await resolveSnapshotMoRefInSession(soap, vmRef, target);
+      const snapRef = await resolveSnapshotMoRefInSession(soap, vmRef, target, byName);
       const taskXml = await soap.call(
         `<vim25:RemoveSnapshot_Task><vim25:_this type="VirtualMachineSnapshot">${xmlEscape(snapRef)}</vim25:_this><vim25:removeChildren>${removeChildren}</vim25:removeChildren><vim25:consolidate>true</vim25:consolidate></vim25:RemoveSnapshot_Task>`,
       );

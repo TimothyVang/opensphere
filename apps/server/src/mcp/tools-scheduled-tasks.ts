@@ -5,6 +5,7 @@ import {
   type DryRunEnvelope,
   type ParityMcpModule,
 } from "../virtualization/parity-context.js";
+import { checkAgentWrite } from "../virtualization/fleet-operator.js";
 import {
   changeVcenterTask,
   createScheduledTask,
@@ -224,13 +225,13 @@ export const scheduledTasksMcpModule: ParityMcpModule = {
         const hasHost = typeof args.vcenter_host_id === "string", hasRef = typeof args.vcenter_task_ref === "string";
         if (hasHost || hasRef) {
           if (!hasHost || !hasRef) throw new Error("Supply both vcenter_host_id and vcenter_task_ref");
-          return changeVcenterTask(ctx, args.vcenter_host_id as string, args.vcenter_task_ref as string, toolName === "opensphere_run_scheduled_task");
+          return changeVcenterTask(ctx, args.vcenter_host_id as string, args.vcenter_task_ref as string, toolName === "opensphere_run_scheduled_task", (vmIds) => checkAgentWrite(ctx, vmIds));
         }
         if (typeof args.task_id !== "string") throw new Error("task_id is required");
         return toolName === "opensphere_run_scheduled_task" ? runScheduledTask(ctx, args.task_id, `agent:${principal.username}`) : deleteScheduledTask(ctx, args.task_id);
       }
       case "opensphere_acquire_vmrc_link":
-        return getVmrcLink(ctx, String(args.vm_id));
+        return getVmrcLink(ctx, String(args.vm_id), principal);
       case "opensphere_configure_console_policy":
         if (args.max_concurrent_per_vm === undefined && args.lock_guest_on_disconnect === undefined) return getConsolePolicy(ctx);
         return setConsolePolicy(ctx, {

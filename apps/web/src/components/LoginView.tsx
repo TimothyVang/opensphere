@@ -165,7 +165,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
             </svg>
           </div>
           <div>
-            <h1 className="os-page-h1" style={{ fontSize: 19 }}>Sign in to OpenSphere</h1>
+            <h1 className="os-page-h1">Sign in to OpenSphere</h1>
             <div className="mono" style={{ color: "var(--fg-muted)", fontSize: 11, letterSpacing: "0.06em", textTransform: "uppercase" }}>Multi-Hypervisor Fabric · OIDC 1.0 · PKCE S256 · TOTP MFA</div>
           </div>
         </div>
@@ -194,7 +194,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
             <Lock size={14} /> {busy ? "Signing in…" : "Sign in"}
           </button>
           <button type="button" className="btn" disabled={busy} onClick={submitOidcPkce} title="Run full RFC 7636 OIDC Authorization Code + PKCE S256 flow">
-            <KeyRound size={14} /> OIDC PKCE
+            <KeyRound size={14} /> Sign in with SSO
           </button>
         </div>
 

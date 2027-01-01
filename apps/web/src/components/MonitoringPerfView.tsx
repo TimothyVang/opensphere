@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -7,8 +7,10 @@ import {
   Clock,
   Cpu,
   HardDrive,
+  Info,
   ListChecks,
   Network,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -20,6 +22,7 @@ export interface MonitoringPerfViewProps {
   vms: Array<Record<string, unknown>>;
   selectedVmId?: string;
   notify: (msg: string) => void;
+  onEnroll?: () => void;
 }
 
 interface AlarmItem {
@@ -120,22 +123,44 @@ function formatTimestamp(iso: string | null | undefined): string {
   });
 }
 
-function computeSeriesKpis(values: number[]): { min: number; avg: number; latest: number } {
-  if (values.length === 0) {
-    return { min: 0, avg: 0, latest: 0 };
-  }
-  let min = values[0] ?? 0;
-  let sum = 0;
-  for (const v of values) {
-    if (v < min) min = v;
-    sum += v;
-  }
-  const latest = values[values.length - 1] ?? 0;
-  return {
-    min: Number(min.toFixed(1)),
-    avg: Number((sum / values.length).toFixed(1)),
-    latest: Number(latest.toFixed(1)),
-  };
+interface Sample {
+  ms: number;
+  val: number;
+}
+
+/** Samples inside the requested window, oldest first. */
+function samplesInWindow(series: PerfMetricSeries | undefined, startMs: number, endMs: number): Sample[] {
+  const out: Sample[] = [];
+  series?.values.forEach((val, i) => {
+    const ms = Date.parse(series.timestamps[i] ?? "");
+    if (Number.isFinite(val) && ms >= startMs && ms <= endMs) out.push({ ms, val });
+  });
+  return out.sort((a, b) => a.ms - b.ms);
+}
+
+/** Splits samples where collection stopped, so the chart never draws a line across missing time. */
+function splitAtGaps(samples: Sample[], intervalSec: number): Sample[][] {
+  const steps = samples.slice(1).map((s, i) => s.ms - samples[i]!.ms).sort((a, b) => a - b);
+  // Some collectors run slower than the interval they report, so their usual step counts, but only up to three intervals.
+  const intervalMs = intervalSec * 1000;
+  const maxStep = 3 * Math.min(3 * intervalMs, Math.max(intervalMs, steps[steps.length >> 1] ?? 0));
+  const runs: Sample[][] = [];
+  samples.forEach((s, i) => {
+    if (i === 0 || s.ms - samples[i - 1]!.ms > maxStep) runs.push([s]);
+    else runs[runs.length - 1]!.push(s);
+  });
+  return runs;
+}
+
+/** Smallest 1, 2, 2.5 or 5 times a power of ten that is at least `peak`. */
+function axisMax(peak: number): number {
+  if (peak <= 0) return 1;
+  const unit = 10 ** Math.floor(Math.log10(peak));
+  return ([1, 2, 2.5, 5].find((m) => m * unit >= peak) ?? 10) * unit;
+}
+
+function formatMinutes(minutes: number): string {
+  return minutes >= 60 ? `${fmtMetric.format(minutes / 60)} h` : `${Math.round(minutes)} min`;
 }
 
 interface MetricChartCardProps {
@@ -145,64 +170,71 @@ interface MetricChartCardProps {
   icon: React.ReactNode;
   series: PerfMetricSeries | undefined;
   fixedMax?: number;
+  rangeMinutes: RangeMinutes;
+  intervalSec: number;
+  /** Right edge of the time axis. */
+  endMs: number;
 }
 
 const fmtMetric = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const fmtAxis = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
+const fmtClock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
-function MetricChartCard({ title, unitLabel, strokeVar, icon, series, fixedMax }: MetricChartCardProps) {
-  const values = series?.values ?? [];
-  const timestamps = series?.timestamps ?? [];
-  const kpis = useMemo(() => computeSeriesKpis(values), [values]);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+const CHART = { height: 120, left: 40, right: 8, top: 10, bottom: 22 } as const;
 
-  const width = 360;
-  const height = 108;
-  const padX = 8;
-  const padTop = 10;
-  const padBottom = 20;
-  const plotW = width - padX * 2;
-  const plotH = height - padTop - padBottom;
+function MetricChartCard({ title, unitLabel, strokeVar, icon, series, fixedMax, rangeMinutes, intervalSec, endMs }: MetricChartCardProps) {
+  const [width, setWidth] = useState(360);
+  const [hoverMs, setHoverMs] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
 
-  const maxVal = useMemo(() => {
-    if (fixedMax !== undefined) {
-      const peak = values.reduce((acc, v) => (v > acc ? v : acc), 0);
-      return Math.max(fixedMax, peak);
+  // Drawn at its real width, so labels keep their size and the pointer maps straight to time.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const observer = new ResizeObserver(([entry]) => entry && setWidth(Math.max(160, Math.round(entry.contentRect.width))));
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, []);
+
+  const startMs = endMs - rangeMinutes * 60_000;
+  const plotW = width - CHART.left - CHART.right;
+  const plotH = CHART.height - CHART.top - CHART.bottom;
+  const baseline = CHART.top + plotH;
+
+  const chart = useMemo(() => {
+    const samples = samplesInWindow(series, startMs, endMs);
+    const latest = samples[samples.length - 1];
+    if (!latest) return null;
+    let min = Infinity;
+    let peak = -Infinity;
+    let sum = 0;
+    for (const { val } of samples) {
+      min = Math.min(min, val);
+      peak = Math.max(peak, val);
+      sum += val;
     }
-    const peak = values.reduce((acc, v) => (v > acc ? v : acc), 0);
-    return peak > 0 ? peak * 1.15 : 100;
-  }, [values, fixedMax]);
+    const runs = splitAtGaps(samples, intervalSec);
+    const recordedMin = runs.reduce((acc, run) => acc + run[run.length - 1]!.ms - run[0]!.ms, 0) / 60_000;
+    return { samples, runs, latest, min, peak, avg: sum / samples.length, recordedMin };
+  }, [series, startMs, endMs, intervalSec]);
 
-  const geometry = useMemo(() => {
-    if (values.length === 0) return null;
-    const pts: Array<{ x: number; y: number; val: number; ts: string }> = [];
-    if (values.length === 1) {
-      const y = padTop + plotH - Math.min(1, Math.max(0, (values[0] ?? 0) / maxVal)) * plotH;
-      pts.push(
-        { x: padX, y, val: values[0] ?? 0, ts: timestamps[0] ?? "" },
-        { x: padX + plotW, y, val: values[0] ?? 0, ts: timestamps[0] ?? "" },
-      );
-    } else {
-      for (let i = 0; i < values.length; i += 1) {
-        const x = padX + (i / (values.length - 1)) * plotW;
-        const ratio = Math.min(1, Math.max(0, (values[i] ?? 0) / maxVal));
-        const y = padTop + plotH - ratio * plotH;
-        pts.push({ x: Number(x.toFixed(2)), y: Number(y.toFixed(2)), val: values[i] ?? 0, ts: timestamps[i] ?? "" });
-      }
-    }
-    const linePath = pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x},${p.y}`).join(" ");
-    const first = pts[0]!;
-    const last = pts[pts.length - 1]!;
-    const baselineY = padTop + plotH;
-    const areaPath = `${linePath} L${last.x},${baselineY} L${first.x},${baselineY} Z`;
-    return { pts, linePath, areaPath, last };
-  }, [values, timestamps, maxVal, plotW, plotH]);
+  const top = fixedMax === undefined ? axisMax(chart?.peak ?? 0) : Math.max(fixedMax, chart?.peak ?? 0);
+  const x = (ms: number) => Number((CHART.left + ((ms - startMs) / (endMs - startMs)) * plotW).toFixed(2));
+  const y = (val: number) => Number((baseline - Math.min(1, Math.max(0, val / top)) * plotH).toFixed(2));
 
-  const startLabel = timestamps.length > 0 ? formatTimeShort(timestamps[0]) : "";
-  const endLabel = timestamps.length > 0 ? formatTimeShort(timestamps[timestamps.length - 1]) : "";
-  const activePoint =
-    geometry && hoverIdx !== null && geometry.pts[hoverIdx]
-      ? geometry.pts[hoverIdx]!
-      : geometry?.last ?? null;
+  const hovered =
+    chart && hoverMs !== null
+      ? chart.samples.reduce((best, s) => (Math.abs(s.ms - hoverMs) < Math.abs(best.ms - hoverMs) ? s : best))
+      : null;
+  const active = hovered ?? chart?.latest ?? null;
+  const range = formatMinutes(rangeMinutes);
+  const note = !chart
+    ? null
+    : chart.samples.length === 1
+      ? "Collecting history. One sample so far."
+      : chart.recordedMin < rangeMinutes * 0.9
+        ? `${chart.recordedMin < 1 ? "Under 1 min" : formatMinutes(chart.recordedMin)} of ${range} recorded`
+        : null;
 
   return (
     <div
@@ -214,138 +246,123 @@ function MetricChartCard({ title, unitLabel, strokeVar, icon, series, fixedMax }
         flexDirection: "column",
         gap: 10,
         padding: 14,
+        minWidth: 0,
       }}
     >
       <div className="between" style={{ gap: 8 }}>
         <div className="row" style={{ gap: 6 }}>
           {icon}
           <strong style={{ fontSize: 13 }}>{title}</strong>
+          <span style={{ fontSize: 12, color: "var(--fg-muted)" }}>{unitLabel}</span>
         </div>
-        <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: strokeVar }}>
-          {activePoint ? fmtMetric.format(activePoint.val) : fmtMetric.format(kpis.latest)} {unitLabel}
-          {hoverIdx !== null && activePoint?.ts ? (
+        {hovered && (
+          <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: strokeVar }}>
+            {fmtMetric.format(hovered.val)} {unitLabel}
             <span style={{ color: "var(--fg-muted)", fontWeight: 400, marginLeft: 6 }}>
-              @ {formatTimeShort(activePoint.ts)}
+              @ {formatTimeShort(new Date(hovered.ms).toISOString())}
             </span>
-          ) : null}
-        </span>
+          </span>
+        )}
       </div>
 
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(3, 1fr)",
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
           gap: 8,
           padding: "6px 0",
           boxShadow: "inset 0 1px 0 var(--border-subtle), inset 0 -1px 0 var(--border-subtle)",
         }}
       >
-        <div>
-          <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>Min</div>
-          <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
-            {fmtMetric.format(kpis.min)} {unitLabel}
+        {([["Min", chart?.min], ["Average", chart?.avg], ["Peak", chart?.peak], ["Latest", chart?.latest.val]] as const).map(([label, val]) => (
+          <div key={label}>
+            <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>{label}</div>
+            <div className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: label === "Latest" ? strokeVar : undefined }}>
+              {val === undefined ? "—" : fmtMetric.format(val)}
+            </div>
           </div>
-        </div>
-        <div>
-          <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>Average</div>
-          <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
-            {fmtMetric.format(kpis.avg)} {unitLabel}
-          </div>
-        </div>
-        <div>
-          <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>Latest</div>
-          <div className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: strokeVar }}>
-            {fmtMetric.format(kpis.latest)} {unitLabel}
-          </div>
-        </div>
+        ))}
       </div>
 
       <svg
-        viewBox={`0 0 ${width} ${height}`}
+        ref={svgRef}
+        viewBox={`0 0 ${width} ${CHART.height}`}
         width="100%"
-        height={height}
-        role="img"
-        aria-label={`${title} time series chart`}
-        style={{ display: "block", overflow: "visible", touchAction: "none", cursor: "crosshair" }}
+        height={CHART.height}
+        role={chart ? "slider" : "img"}
+        tabIndex={chart ? 0 : undefined}
+        aria-valuemin={chart ? 1 : undefined}
+        aria-valuemax={chart?.samples.length}
+        aria-valuenow={chart && active ? chart.samples.indexOf(active) + 1 : undefined}
+        aria-valuetext={active ? `${fmtMetric.format(active.val)} ${unitLabel} at ${formatTimeShort(new Date(active.ms).toISOString())}` : undefined}
+        aria-label={
+          chart
+            ? `${title}, last ${range}: latest ${fmtMetric.format(chart.latest.val)}, peak ${fmtMetric.format(chart.peak)} ${unitLabel}${note ? `. ${note}` : ""}`
+            : `${title}, last ${range}: no samples`
+        }
+        style={{ display: "block", overflow: "visible", touchAction: "pan-y", cursor: "crosshair" }}
         onPointerMove={(e) => {
-          if (!geometry || geometry.pts.length === 0) return;
           const r = e.currentTarget.getBoundingClientRect();
-          const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
-          setHoverIdx(Math.round(ratio * (geometry.pts.length - 1)));
+          setHoverMs(startMs + ((e.clientX - r.left - CHART.left) / plotW) * (endMs - startMs));
         }}
-        onPointerLeave={() => setHoverIdx(null)}
+        onPointerLeave={() => setHoverMs(null)}
+        onBlur={() => setHoverMs(null)}
+        onKeyDown={(e) => {
+          if (!chart || !active) return;
+          const last = chart.samples.length - 1;
+          const at = chart.samples.indexOf(active);
+          const next =
+            e.key === "ArrowLeft" || e.key === "ArrowDown" ? at - 1
+            : e.key === "ArrowRight" || e.key === "ArrowUp" ? at + 1
+            : e.key === "Home" ? 0
+            : e.key === "End" ? last
+            : null;
+          if (next === null) return;
+          e.preventDefault();
+          setHoverMs(chart.samples[Math.min(last, Math.max(0, next))]!.ms);
+        }}
       >
-        {[0, 0.5, 1].map((frac) => {
-          const y = padTop + frac * plotH;
+        {[1, 0.5, 0].map((frac) => (
+          <g key={frac}>
+            <line x1={CHART.left} y1={y(top * frac)} x2={CHART.left + plotW} y2={y(top * frac)} stroke="var(--border-subtle)" strokeWidth={1} />
+            <text x={CHART.left - 6} y={y(top * frac) + 4} textAnchor="end" fill="var(--fg-muted)" fontSize={11} style={{ fontVariantNumeric: "tabular-nums" }}>
+              {fmtAxis.format(top * frac)}
+            </text>
+          </g>
+        ))}
+
+        {chart?.runs.map((run) => {
+          const first = run[0]!;
+          const last = run[run.length - 1]!;
+          if (run.length === 1) return <circle key={first.ms} cx={x(first.ms)} cy={y(first.val)} r={2} fill={strokeVar} />;
+          const line = run.map((s, i) => `${i === 0 ? "M" : "L"}${x(s.ms)},${y(s.val)}`).join(" ");
           return (
-            <line
-              key={frac}
-              x1={padX}
-              y1={y}
-              x2={padX + plotW}
-              y2={y}
-              stroke="var(--border-subtle)"
-              strokeWidth={1}
-            />
+            <g key={first.ms}>
+              <path d={`${line} L${x(last.ms)},${baseline} L${x(first.ms)},${baseline} Z`} fill={strokeVar} fillOpacity={0.1} />
+              <path d={line} fill="none" stroke={strokeVar} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
+            </g>
           );
         })}
-
-        {geometry ? (
-          <>
-            <path d={geometry.areaPath} fill={strokeVar} fillOpacity={0.10} />
-            <path
-              d={geometry.linePath}
-              fill="none"
-              stroke={strokeVar}
-              strokeWidth={1.75}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-            {hoverIdx !== null && activePoint && (
-              <line
-                x1={activePoint.x}
-                y1={padTop}
-                x2={activePoint.x}
-                y2={padTop + plotH}
-                stroke="var(--border-strong)"
-                strokeDasharray="2 2"
-                strokeWidth={1}
-              />
-            )}
-            {activePoint && (
-              <circle
-                cx={activePoint.x}
-                cy={activePoint.y}
-                r={hoverIdx !== null ? 4 : 3}
-                fill={strokeVar}
-                stroke="var(--bg-surface)"
-                strokeWidth={1.5}
-              />
-            )}
-          </>
-        ) : (
-          <text
-            x={width / 2}
-            y={padTop + plotH / 2 + 4}
-            textAnchor="middle"
-            fill="var(--fg-muted)"
-            fontSize={11.5}
-          >
-            No samples collected in window
+        {hovered && (
+          <line x1={x(hovered.ms)} y1={CHART.top} x2={x(hovered.ms)} y2={baseline} stroke="var(--border-strong)" strokeDasharray="2 2" strokeWidth={1} />
+        )}
+        {active && (
+          <circle cx={x(active.ms)} cy={y(active.val)} r={hovered ? 4 : 3} fill={strokeVar} stroke="var(--bg-surface)" strokeWidth={1.5} />
+        )}
+        {!chart && (
+          <text x={CHART.left + plotW / 2} y={CHART.top + plotH / 2 - 6} textAnchor="middle" fill="var(--fg-muted)" fontSize={12}>
+            No samples in the last {range}
           </text>
         )}
 
-        {startLabel && (
-          <text x={padX} y={height - 4} fill="var(--fg-muted)" fontSize={10} style={{ fontVariantNumeric: "tabular-nums" }}>
-            {startLabel}
-          </text>
-        )}
-        {endLabel && (
-          <text x={padX + plotW} y={height - 4} textAnchor="end" fill="var(--fg-muted)" fontSize={10} style={{ fontVariantNumeric: "tabular-nums" }}>
-            {endLabel}
-          </text>
-        )}
+        <text x={CHART.left} y={CHART.height - 4} fill="var(--fg-muted)" fontSize={11} style={{ fontVariantNumeric: "tabular-nums" }}>
+          {fmtClock.format(startMs)}
+        </text>
+        <text x={CHART.left + plotW} y={CHART.height - 4} textAnchor="end" fill="var(--fg-muted)" fontSize={11} style={{ fontVariantNumeric: "tabular-nums" }}>
+          {fmtClock.format(endMs)}
+        </text>
       </svg>
+      <div style={{ fontSize: 12, minHeight: 18, color: "var(--fg-muted)" }}>{note}</div>
     </div>
   );
 }
@@ -356,6 +373,7 @@ export function MonitoringPerfView({
   vms,
   selectedVmId,
   notify,
+  onEnroll,
 }: MonitoringPerfViewProps) {
   const defaultSelection = useMemo(() => {
     if (selectedVmId && vms.some((v) => String(v.id) === selectedVmId)) {
@@ -548,6 +566,12 @@ export function MonitoringPerfView({
     return map;
   }, [perf]);
 
+  // The axis ends now, so a collector that stopped shows as a gap. A host clock running ahead moves the edge instead of hiding samples.
+  const chartAxis = useMemo(() => {
+    const newest = (perf?.series ?? []).flatMap((s) => s.timestamps.slice(-1).map((ts) => Date.parse(ts))).filter(Number.isFinite);
+    return { rangeMinutes, intervalSec: perf?.interval_sec ?? 20, endMs: Math.max(Date.now(), ...newest) };
+  }, [perf, rangeMinutes]);
+
   const filteredEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return events.filter((ev) => {
@@ -672,7 +696,17 @@ export function MonitoringPerfView({
           </div>
         )}
 
-        {alarms.length === 0 ? (
+        {vcenterHosts.length === 0 ? (
+          <div className="row" style={{ color: "var(--fg-muted)", fontSize: 13, padding: "6px 2px" }}>
+            <Info size={15} aria-hidden="true" />
+            <span>No vCenter hosts are monitored, so there are no alarms to show.</span>
+            {onEnroll && (
+              <button type="button" className="btn" onClick={onEnroll}>
+                <Plus size={13} /> Enroll host
+              </button>
+            )}
+          </div>
+        ) : alarms.length === 0 ? (
           alarmWarnings.length > 0 ? (
             <div className="row" style={{ color: "var(--fg-muted)", fontSize: 13, padding: "6px 2px" }}>
               <AlertTriangle size={15} style={{ color: "var(--status-warn)" }} />
@@ -685,7 +719,7 @@ export function MonitoringPerfView({
             </div>
           )
         ) : (
-          <table className="table">
+          <table className="table stack">
             <thead>
               <tr>
                 <th>Severity</th>
@@ -713,22 +747,22 @@ export function MonitoringPerfView({
                         {alarm.status === "red" ? "Critical" : alarm.status === "yellow" ? "Warning" : alarm.status}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Entity">
                       <div style={{ fontWeight: 500 }}>{alarm.entity_name}</div>
                       <div className="mono" style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>
                         {alarm.entity_type} · {alarm.entity_ref}
                       </div>
                     </td>
-                    <td>
+                    <td data-label="Alarm Definition">
                       <div style={{ fontWeight: 500 }}>{alarm.alarm_name}</div>
                       {alarm.alarm_description && (
                         <div style={{ fontSize: 12, color: "var(--fg-secondary)" }}>{alarm.alarm_description}</div>
                       )}
                     </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
+                    <td data-label="Triggered" className="mono" style={{ fontSize: 12 }}>
                       {formatTimestamp(alarm.triggered_time)}
                     </td>
-                    <td>
+                    <td data-label="Status">
                       {alarm.acknowledged ? (
                         <span className="badge neutral">
                           Ack{alarm.acknowledged_by ? ` · ${alarm.acknowledged_by}` : ""}
@@ -760,7 +794,7 @@ export function MonitoringPerfView({
             <Activity size={16} style={{ color: "var(--accent-solid)" }} />
             <strong>Performance Charts</strong>
             <select
-              className="select"
+              className="select os-entity-picker"
               value={entityTarget}
               onChange={(e) => setEntityTarget(e.target.value)}
               aria-label="Select VM or host for performance charts"
@@ -804,7 +838,7 @@ export function MonitoringPerfView({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, max(320px, 34%)), 1fr))",
             gap: 12,
           }}
         >
@@ -814,6 +848,7 @@ export function MonitoringPerfView({
             strokeVar="var(--accent-solid)"
             icon={<Cpu size={14} style={{ color: "var(--accent-solid)" }} />}
             series={seriesByMetric.get("cpu.usage.average")}
+            {...chartAxis}
             fixedMax={100}
           />
           <MetricChartCard
@@ -822,6 +857,7 @@ export function MonitoringPerfView({
             strokeVar="var(--status-ok)"
             icon={<Server size={14} style={{ color: "var(--status-ok)" }} />}
             series={seriesByMetric.get("mem.usage.average")}
+            {...chartAxis}
             fixedMax={100}
           />
           <MetricChartCard
@@ -830,6 +866,7 @@ export function MonitoringPerfView({
             strokeVar="var(--status-warn)"
             icon={<HardDrive size={14} style={{ color: "var(--status-warn)" }} />}
             series={seriesByMetric.get("disk.usage.average")}
+            {...chartAxis}
           />
           <MetricChartCard
             title="Network Throughput"
@@ -837,6 +874,7 @@ export function MonitoringPerfView({
             strokeVar="var(--accent-solid)"
             icon={<Network size={14} style={{ color: "var(--accent-solid)" }} />}
             series={seriesByMetric.get("net.usage.average")}
+            {...chartAxis}
           />
         </div>
       </div>
@@ -891,7 +929,7 @@ export function MonitoringPerfView({
                   pointerEvents: "none",
                 }}
               />
-              <input
+              <input aria-label="Search events or tasks"
                 className="input"
                 type="search"
                 placeholder="Search events or tasks..."

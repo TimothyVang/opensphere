@@ -150,7 +150,7 @@ export interface DriverExecutionResult {
 export interface RemoteVmSummary {
   external_id: string;
   name: string;
-  power_state: "poweredOn" | "poweredOff" | "suspended";
+  power_state: "poweredOn" | "poweredOff" | "suspended" | "unknown";
   vcpus?: number;
   memory_mb?: number;
   disk_gb?: number;
@@ -266,6 +266,8 @@ export interface HypervisorAdapter {
   vmQuickStats?(host: HypervisorHost): Promise<VmQuickStats[]>;
   probe(host: HypervisorHost): Promise<HostProbeResult>;
   listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]>;
+  /** Optional: one VM's power read from the VM itself, for drivers whose `listHostVms` lags behind it. */
+  livePower?(host: HypervisorHost, vm: HypervisorVmSpec): Promise<RemoteVmSummary["power_state"]>;
   /** HA ownership records on this host (`GET /host/v1/ha`), when its HA agent is enabled. */
   listHostHaRegistry?(host: HypervisorHost): Promise<Array<{ vm_id: string; owner: string; epoch: number }>>;
   createVm(host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult>;
@@ -273,7 +275,7 @@ export interface HypervisorAdapter {
   cloneVm(host: HypervisorHost, sourceVm: HypervisorVmSpec, targetVm: HypervisorVmSpec): Promise<DriverExecutionResult>;
   migrateVm(sourceHost: HypervisorHost, targetHost: HypervisorHost, vm: HypervisorVmSpec, opts?: MigrateOptions): Promise<DriverExecutionResult>;
   createSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult>;
-  revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult>;
+  revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string, expectedIdentity?: string): Promise<DriverExecutionResult>;
   deleteSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult>;
   deleteVm(host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult>;
   getConsoleEndpoint(host: HypervisorHost, vm: HypervisorVmSpec): Promise<ConsoleEndpointInfo>;
@@ -505,25 +507,36 @@ function parseVirshDomdisplay(raw: string, fallbackHost: string): { protocol: "v
   return { protocol: "vnc", host: fallbackHost, port: 5900, uri: `vnc://${fallbackHost}:5900` };
 }
 
-function parseVirshListOutput(stdout: string): RemoteVmSummary[] {
-  const results: RemoteVmSummary[] = [];
+export class SnapshotIdentityError extends Error {
+  static readonly detail = "The approved snapshot identity is missing or differs from the live snapshot.";
+
+  constructor() {
+    super(SnapshotIdentityError.detail);
+  }
+}
+
+export function libvirtDomainUuid(value: unknown): string | undefined {
+  return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+    ? value.toLowerCase()
+    : undefined;
+}
+
+function libvirtDomain(vm: HypervisorVmSpec): string {
+  return libvirtDomainUuid(vm.external_id) ?? assertSafeIdentifier(vm.name, "VM name");
+}
+
+function parseVirshListOutput(stdout: string): Array<Pick<RemoteVmSummary, "name" | "power_state">> {
+  const results: Array<Pick<RemoteVmSummary, "name" | "power_state">> = [];
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("Id") || line.startsWith("---")) continue;
     const m = line.match(/^(\d+|-)\s+(\S+)\s+(.+)$/);
     if (!m) continue;
-    const [, idStr, name, stateRaw] = m;
-    const lower = stateRaw.trim().toLowerCase();
-    const power_state: RemoteVmSummary["power_state"] = lower.includes("running")
-      ? "poweredOn"
-      : lower.includes("paused") || lower.includes("pmsuspended")
-        ? "suspended"
-        : "poweredOff";
-    results.push({
-      external_id: idStr === "-" ? `kvm-${name}` : `kvm-${idStr}`,
-      name,
-      power_state,
-    });
+    const state = m[3]!.trim().toLowerCase();
+    const power_state = state === "running" || state === "idle" || state === "blocked" ? "poweredOn"
+      : state === "paused" || state === "pmsuspended" ? "suspended"
+      : state === "shut off" ? "poweredOff" : "unknown";
+    results.push({ name: m[2]!, power_state });
   }
   return results;
 }
@@ -802,8 +815,16 @@ export class KvmLibvirtAdapter implements HypervisorAdapter {
       recordDriverOpMetric(this.kind, "listHostVms", "error");
       throw new Error(`virsh list --all failed (code ${res.code}): ${res.stderr.trim()}`);
     }
+    const domains: RemoteVmSummary[] = [];
+    for (const row of parseVirshListOutput(res.stdout)) {
+      const name = assertSafeIdentifier(row.name, "VM name");
+      const identity = await this.runner("virsh", ["-c", uri, "domuuid", name]);
+      const uuid = libvirtDomainUuid(identity.stdout.trim());
+      if (identity.code !== 0 || !uuid) throw new Error(`Unable to read the libvirt domain UUID for ${name}.`);
+      domains.push({ ...row, external_id: uuid });
+    }
     recordDriverOpMetric(this.kind, "listHostVms", "success");
-    return parseVirshListOutput(res.stdout);
+    return domains;
   }
 
   async createVm(host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult> {
@@ -838,9 +859,13 @@ export class KvmLibvirtAdapter implements HypervisorAdapter {
     if (!subcmd) throw new Error(`Unsupported KVM power action: ${action}`);
     return this.runSteps(
       `powerVm.${action}`,
-      [{ cmd: "virsh", args: ["-c", uri, subcmd, safeName] }],
+      [{ cmd: "virsh", args: ["-c", uri, subcmd, libvirtDomain(vm)] }],
       `KVM executed virsh ${subcmd} ${safeName}`,
     );
+  }
+
+  async guestPower(host: HypervisorHost, vm: HypervisorVmSpec, action: "shutdown" | "reboot"): Promise<DriverExecutionResult> {
+    return this.powerVm(host, vm, action === "shutdown" ? "off" : "reboot");
   }
 
   async cloneVm(host: HypervisorHost, sourceVm: HypervisorVmSpec, targetVm: HypervisorVmSpec): Promise<DriverExecutionResult> {
@@ -876,36 +901,52 @@ export class KvmLibvirtAdapter implements HypervisorAdapter {
     );
   }
 
-  async createSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
-    const uri = buildLibvirtUri(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
-    const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
-    return this.runSteps(
-      "createSnapshot",
-      [{ cmd: "virsh", args: ["-c", uri, "snapshot-create-as", "--domain", safeName, "--name", safeSnap, "--atomic"] }],
-      `KVM snapshot "${safeSnap}" created for ${safeName}`,
-    );
+  private async snapshotIdentity(uri: string, domain: string, name: string): Promise<string | undefined> {
+    const xml = await this.runner("virsh", ["-c", uri, "snapshot-dumpxml", "--domain", domain, "--snapshotname", name]);
+    const timestamp = /<creationTime>\s*([1-9]\d*)\s*<\/creationTime>/.exec(xml.stdout)?.[1];
+    return xml.code === 0 && timestamp ? `libvirt:${timestamp}` : undefined;
   }
 
-  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
+  async createSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
     const uri = buildLibvirtUri(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
+    const domain = libvirtDomain(vm);
     const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
+    const result = await this.runSteps(
+      "createSnapshot",
+      [{ cmd: "virsh", args: ["-c", uri, "snapshot-create-as", "--domain", domain, "--name", safeSnap, "--atomic"] }],
+      `KVM snapshot "${safeSnap}" created for ${vm.name}`,
+    );
+    if (result.ok && result.live_executed) {
+      const external_id = await this.snapshotIdentity(uri, domain, safeSnap);
+      if (!external_id) throw new Error("Created snapshot identity could not be read from libvirt.");
+      result.data = { external_id };
+    }
+    return result;
+  }
+
+  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string, expectedIdentity?: string): Promise<DriverExecutionResult> {
+    const uri = buildLibvirtUri(host);
+    const domain = libvirtDomain(vm);
+    const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
+    if (expectedIdentity !== undefined && this.canExecuteLive() &&
+      await this.snapshotIdentity(uri, domain, safeSnap).catch(() => undefined) !== expectedIdentity) {
+      throw new SnapshotIdentityError();
+    }
     return this.runSteps(
       "revertSnapshot",
-      [{ cmd: "virsh", args: ["-c", uri, "snapshot-revert", "--domain", safeName, "--snapshotname", safeSnap] }],
-      `KVM reverted ${safeName} to snapshot "${safeSnap}"`,
+      [{ cmd: "virsh", args: ["-c", uri, "snapshot-revert", "--domain", domain, "--snapshotname", safeSnap] }],
+      `KVM reverted ${vm.name} to snapshot "${safeSnap}"`,
     );
   }
 
   async deleteSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
     const uri = buildLibvirtUri(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
+    const domain = libvirtDomain(vm);
     const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
     return this.runSteps(
       "deleteSnapshot",
-      [{ cmd: "virsh", args: ["-c", uri, "snapshot-delete", "--domain", safeName, "--snapshotname", safeSnap] }],
-      `KVM deleted snapshot "${safeSnap}" on ${safeName}`,
+      [{ cmd: "virsh", args: ["-c", uri, "snapshot-delete", "--domain", domain, "--snapshotname", safeSnap] }],
+      `KVM deleted snapshot "${safeSnap}" on ${vm.name}`,
     );
   }
 
@@ -1087,7 +1128,9 @@ export class HyperVAdapter implements HypervisorAdapter {
     return arr.map((item) => {
       const st = String(item.State ?? "").toLowerCase();
       const power_state: RemoteVmSummary["power_state"] =
-        st === "running" || st === "2" ? "poweredOn" : st === "paused" || st === "saved" ? "suspended" : "poweredOff";
+        st === "running" || st === "2" ? "poweredOn"
+          : ["paused", "saved", "6", "9"].includes(st) ? "suspended"
+          : st === "off" || st === "3" ? "poweredOff" : "unknown";
       return {
         external_id: String(item.Id ?? item.Name),
         name: String(item.Name),
@@ -1439,8 +1482,9 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
     }
     recordDriverOpMetric(this.kind, "listHostVms", "success");
     const summaries: RemoteVmSummary[] = list.map((v) => {
-      const ps = String(v.power_state ?? "POWERED_OFF").toUpperCase();
-      const power_state: RemoteVmSummary["power_state"] = ps === "POWERED_ON" ? "poweredOn" : ps === "SUSPENDED" ? "suspended" : "poweredOff";
+      const ps = String(v.power_state ?? "").toUpperCase();
+      const power_state = ps === "POWERED_ON" ? "poweredOn" : ps === "SUSPENDED" ? "suspended"
+        : ps === "POWERED_OFF" ? "poweredOff" : "unknown";
       return {
         external_id: String(v.vm ?? v.id ?? v.name),
         name: String(v.name ?? v.vm),
@@ -2348,6 +2392,7 @@ export class OpenSphereHostdAdapter implements HypervisorAdapter {
     const text = await res.text();
     const json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
     if (!res.ok) {
+      if (res.status === 409 && json.error === SnapshotIdentityError.detail) throw new SnapshotIdentityError();
       throw new Error(String(json.error || `hostd HTTP ${res.status}`));
     }
     return json;
@@ -2397,7 +2442,8 @@ export class OpenSphereHostdAdapter implements HypervisorAdapter {
     return items.map((v) => ({
       external_id: String(v.id),
       name: String(v.name),
-      power_state: (v.power_state as RemoteVmSummary["power_state"]) || "poweredOff",
+      power_state: v.power_state === "poweredOn" || v.power_state === "poweredOff" || v.power_state === "suspended"
+        ? v.power_state : "unknown",
       vcpus: Number(v.vcpus || 2),
       memory_mb: Number(v.memory_mb || 1024),
       disk_gb: Number(v.disk_gb || 10),
@@ -2518,6 +2564,29 @@ export class OpenSphereHostdAdapter implements HypervisorAdapter {
     };
   }
 
+  /** Guest OS shutdown/restart: qemu-ga, or the ACPI power button for a shutdown when no agent answers. */
+  async guestPower(host: HypervisorHost, vm: HypervisorVmSpec, action: "shutdown" | "reboot"): Promise<DriverExecutionResult> {
+    const route = `/host/v1/vms/${encodeURIComponent(this.hid(vm))}/power`;
+    const cmd = { cmd: "POST", args: [`${this.baseUrl(host)}${route}`, action] };
+    const operation = `guestPower.${action}`;
+    if (!this.canExecuteLive()) {
+      recordDriverOpMetric(this.kind, operation, "dry_run");
+      return { ok: true, driver: this.kind, operation, live_executed: false, dry_run: true, commands: [cmd], detail: `Dry-run hostd guest ${action}` };
+    }
+    const updated = await this.callHostd(host, "POST", route, { action });
+    recordDriverOpMetric(this.kind, operation, "success");
+    return {
+      ok: true,
+      driver: this.kind,
+      operation,
+      live_executed: true,
+      dry_run: false,
+      commands: [cmd],
+      detail: `Bare-metal hostd guest ${action} requested through ${updated.guest_power_method === "acpi" ? "the ACPI power button" : "the guest agent"}`,
+      data: updated,
+    };
+  }
+
   async cloneVm(host: HypervisorHost, _sourceVm: HypervisorVmSpec, targetVm: HypervisorVmSpec): Promise<DriverExecutionResult> {
     return this.createVm(host, targetVm);
   }
@@ -2566,16 +2635,22 @@ export class OpenSphereHostdAdapter implements HypervisorAdapter {
       return { ok: true, driver: this.kind, operation: "createSnapshot", live_executed: false, dry_run: true, commands: [cmd], detail: `Dry-run hostd snapshot ${snapName}` };
     }
     const res = await this.callHostd(host, "POST", `/host/v1/vms/${encodeURIComponent(this.hid(vm))}/snapshots`, { name: snapName });
-    return { ok: true, driver: this.kind, operation: "createSnapshot", live_executed: true, dry_run: false, commands: [cmd], detail: `Created QCOW2 snapshot ${snapName}`, data: res };
+    return { ok: true, driver: this.kind, operation: "createSnapshot", live_executed: true, dry_run: false, commands: [cmd], detail: `Created hostd snapshot ${snapName}`, data: res };
   }
 
-  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
-    const cmd = { cmd: "POST", args: [`${this.baseUrl(host)}/host/v1/vms/${this.hid(vm)}/snapshots/${snapName}/revert`] };
+  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string, expectedIdentity?: string): Promise<DriverExecutionResult> {
+    const route = `/host/v1/vms/${encodeURIComponent(this.hid(vm))}/snapshots/${encodeURIComponent(snapName)}`;
+    const cmd = { cmd: "POST", args: [`${this.baseUrl(host)}${route}/revert`] };
     if (!this.canExecuteLive()) {
       return { ok: true, driver: this.kind, operation: "revertSnapshot", live_executed: false, dry_run: true, commands: [cmd], detail: `Dry-run hostd revert ${snapName}` };
     }
-    const res = await this.callHostd(host, "POST", `/host/v1/vms/${encodeURIComponent(this.hid(vm))}/snapshots/${encodeURIComponent(snapName)}/revert`, {});
-    return { ok: true, driver: this.kind, operation: "revertSnapshot", live_executed: true, dry_run: false, commands: [cmd], detail: `Reverted QCOW2 snapshot ${snapName}`, data: res };
+    if (expectedIdentity !== undefined) {
+      const live = await this.callHostd(host, "GET", route).catch(() => undefined);
+      if (live?.external_id !== expectedIdentity) throw new SnapshotIdentityError();
+    }
+    const res = await this.callHostd(host, "POST", `${route}/revert`, { expected_identity: expectedIdentity });
+    if (expectedIdentity !== undefined && res.external_id !== expectedIdentity) throw new SnapshotIdentityError();
+    return { ok: true, driver: this.kind, operation: "revertSnapshot", live_executed: true, dry_run: false, commands: [cmd], detail: `Reverted hostd snapshot ${snapName}`, data: res };
   }
 
   async deleteSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {

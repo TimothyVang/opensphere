@@ -25,7 +25,7 @@ import { attachRfbConsoleSession } from "./console/rfb-server.js";
 import { ServiceSupervisor } from "./supervisor/vmon.js";
 import { HaLeaderElector } from "./supervisor/ha-leader.js";
 import { SqliteDbAdapter } from "./db/adapter.js";
-import { EnterpriseRbacService, configureSecretKeyContext, formatAuditCef, isConsoleOnlyAllowedPath, roleAllowsSensitiveRead, type ResourceRef } from "./sso/rbac.js";
+import { CONSOLE_PERMISSIONS, CONSOLE_VIEW_PERMISSIONS, EnterpriseRbacService, configureSecretKeyContext, formatAuditCef, isConsoleOnlyAllowedPath, roleAllowsSensitiveRead, vmAccess, type ResourceRef } from "./sso/rbac.js";
 import { MetricsTsdb } from "./observability/tsdb.js";
 import { AlertingEngine } from "./observability/alerting.js";
 import { OpenSphereMcpHandler, buildAgentCard, ALL_PROTOCOL_VERSIONS, MCP_TOOLS } from "./mcp/mcp-server.js";
@@ -42,8 +42,9 @@ import { parseEsxiMigrationOptions } from "./drivers/esxi-to-kvm.js";
 import { PARITY_REST_HANDLERS } from "./virtualization/parity-registry.js";
 import { runScheduledHygieneScan, startHygieneScheduler } from "./virtualization/hygiene.js";
 import { acquireConsoleLease, getConsolePolicy, isReadOnlyViewOnlyAllowed, releaseConsoleLease, runDueScheduledTasks } from "./virtualization/vcenter-scheduled-tasks.js";
-import { getGuestExec, startGuestExec } from "./virtualization/guest-exec.js";
+import { getGuestExec, startGuestExec, visibleTaskRow, visibleTaskStatus } from "./virtualization/guest-exec.js";
 import { autoResumeEvacuations } from "./virtualization/evacuation.js";
+import { attachFleetOperator } from "./virtualization/fleet-operator.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, "../../web/dist");
@@ -279,6 +280,7 @@ export interface OpenSphereAppOptions {
   tlsKeyPath?: string;
   trustProxy?: boolean;
   drivers?: HypervisorDriverRegistry;
+  sampleExercise?: { vm_id: string; baseline: string };
   /** Port for the A2A gRPC binding (0 = random). Omit to disable; env OPENSPHERE_A2A_GRPC_PORT. */
   grpcPort?: number;
 }
@@ -375,7 +377,8 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
     "ai-mcp-gateway": () => ({ state: "ok", detail: `${MCP_TOOLS.length} tools` }),
     "api-gateway": () => ({ state: "ok", detail: "serving this request" }),
   });
-  const parityCtx = buildParityServerContext({ db: db.sqlite, dbPath, sso, fleet, sdn, drivers: driverRegistry, hostServices });
+  const parityCtx = buildParityServerContext({ db: db.sqlite, dbPath, rbac, sso, fleet, sdn, drivers: driverRegistry, hostServices });
+  const drainFleetOperator = attachFleetOperator(parityCtx, haLeader);
   const mcp = new OpenSphereMcpHandler(sso, pki, fleet, scheduler, sdn, tickets, supervisor, undefined, undefined, hostServices, parityCtx, prefetchConsoleBackend);
   const ai = new AiAssistant(db.sqlite, dbPath, mcp);
   const a2a = new OpenSphereA2aHandler(db.sqlite, mcp);
@@ -424,7 +427,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
 
   const trustProxy = opts.trustProxy ?? process.env.OPENSPHERE_TRUST_PROXY === "1";
 
-  const eventSockets = new Set<WebSocket>();
+  const eventSockets = new Map<WebSocket, string | undefined>();
   fleet.onEvent((ev) => {
     if (ev.type === "telemetry.tick" && haLeader.isLeader()) {
       try {
@@ -436,9 +439,31 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
     }
     if (ev.type === "telemetry.tick" && Number(ev.powered_on ?? 0) === 0) return;
     if (eventSockets.size === 0) return;
-    const payload = JSON.stringify(ev);
-    for (const sock of eventSockets) {
-      if (sock.readyState === sock.OPEN) sock.send(payload);
+    let full: string | undefined;
+    for (const [sock, auth] of eventSockets) {
+      if (sock.readyState !== sock.OPEN) continue;
+      const p = sso.verifyBearer(auth);
+      if (!p || !audienceAllows(p, "api", getIssuer()) || !hasRole(p, "ReadOnly")) {
+        sock.close(1008, "Session expired");
+        continue;
+      }
+      if (p.role === "Administrator") {
+        sock.send(full ??= JSON.stringify(ev));
+        continue;
+      }
+      if (ev.type === "vm.changed") {
+        const vm = ev.vm;
+        if (!vm || typeof vm !== "object" || !("id" in vm) || typeof vm.id !== "string" || !vmAccess(parityCtx, p)(vm.id)) continue;
+      } else if (ev.type === "task.updated") {
+        const task = visibleTaskRow(ev.task as Record<string, unknown>, p, vmAccess(parityCtx, p));
+        if (task) sock.send(JSON.stringify({ ...ev, task }));
+        continue;
+      } else if (ev.type === "vm.deleted" || ev.type === "inventory.changed" || ev.type === "telemetry.tick") {
+        // A deleted VM no longer has a scope to check. These events only need to invalidate the UI's inventory.
+        sock.send('{"type":"inventory.changed"}');
+        continue;
+      }
+      sock.send(full ??= JSON.stringify(ev));
     }
   });
 
@@ -871,7 +896,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
           body.totp_code ? String(body.totp_code) : undefined,
           clientIp,
         );
-        if (!auth.ok) return sendProblem(res, 401, "Authentication failed", auth.detail, auth.code);
+        if (!auth.ok) return sendProblem(res, auth.code === "too_many_attempts" ? 429 : 401, "Authentication failed", auth.detail, auth.code);
         const { code } = sso.createAuthCode({
           client_id: String(body.client_id || "opensphere-web"),
           user_id: auth.user.id,
@@ -1119,7 +1144,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
           body.totp_code ? String(body.totp_code) : undefined,
           clientIp,
         );
-        if (!auth.ok) return sendProblem(res, 401, "Authentication failed", auth.detail, auth.code);
+        if (!auth.ok) return sendProblem(res, auth.code === "too_many_attempts" ? 429 : 401, "Authentication failed", auth.detail, auth.code);
         return sendJson(res, 200, sso.issueTokensForUser(auth.user, issuer));
       }
       if (pathname === "/api/v1/auth/me" && req.method === "GET") {
@@ -1220,7 +1245,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
       }
 
       // ---- vSphere vAPI Compatibility Shim ----
-      if (tryHandleVapiCompat(req, res, url, sso, fleet, issuer)) return;
+      if (tryHandleVapiCompat(req, res, url, sso, fleet, issuer, clientIp)) return;
 
       // ---- Drivers & Dynamic Multi-Hypervisor Hosts ----
       if (pathname === "/api/v1/drivers" && req.method === "GET") {
@@ -1466,12 +1491,22 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
       if (pathname === "/api/v1/inventory" && req.method === "GET") {
         const p = requireAuth(req, res, "ReadOnly", clientIp);
         if (!p) return;
-        return sendJson(res, 200, fleet.getInventory());
+        const inventory = fleet.getInventory();
+        const canRead = vmAccess(parityCtx, p);
+        if (p.role !== "Administrator") {
+          inventory.vms = inventory.vms.filter((vm: Record<string, unknown>) => canRead(String(vm.id)));
+          inventory.summary.vms_total = inventory.vms.length;
+          inventory.summary.vms_powered_on = inventory.vms.reduce((count, vm: Record<string, unknown>) => count + Number(vm.power_state === "poweredOn"), 0);
+        }
+        const sample = opts.sampleExercise;
+        return sendJson(res, 200, sample && canRead(sample.vm_id) ? { ...inventory, sample_exercise: sample } : inventory);
       }
       if (pathname === "/api/v1/vms" && req.method === "GET") {
         const p = requireAuth(req, res, "ReadOnly", clientIp);
         if (!p) return;
-        return sendJson(res, 200, { items: fleet.listVms() });
+        const vms = fleet.listVms();
+        const canRead = vmAccess(parityCtx, p);
+        return sendJson(res, 200, { items: p.role === "Administrator" ? vms : vms.filter((vm) => canRead(String(vm.id))) });
       }
       if (pathname === "/api/v1/vms" && req.method === "POST") {
         const p = requireAuth(req, res, "Operator", clientIp);
@@ -1512,9 +1547,10 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         if (!sub && req.method === "GET") {
           const p = requireAuth(req, res, "ReadOnly", clientIp);
           if (!p) return;
-          if (!enforceObjectRbac(p, res, ["vm.read", "vm.read.minimal"], { scopeType: "vm", scopeId: vmId, vmId }, req.url || pathname, clientIp)) return;
           const vm = fleet.getVm(vmId);
-          return vm ? sendJson(res, 200, vm) : sendProblem(res, 404, "Not found", `VM ${vmId} does not exist.`);
+          if (!vm) return sendProblem(res, 404, "Not found", `VM ${vmId} does not exist.`);
+          if (!vmAccess(parityCtx, p)(vmId, ["vm.read", "vm.read.minimal"])) return sendProblem(res, 403, "Forbidden", "VM access denied.");
+          return sendJson(res, 200, vm);
         }
         if (!sub && req.method === "DELETE") {
           const p = requireAuth(req, res, "Operator", clientIp);
@@ -1622,10 +1658,12 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
           const p = requireAuth(req, res, minRole, clientIp);
           if (!p) return;
           const viewOnly = requestedViewOnly || p.role === "ReadOnly";
-          const requiredPerms = viewOnly ? ["vm.console.open", "console.open", "console.view_only"] : ["vm.console.open", "console.open"];
-          if (!enforceObjectRbac(p, res, requiredPerms, { scopeType: "vm", scopeId: vmId, vmId }, req.url || pathname, clientIp)) return;
           const vm = fleet.getVm(vmId);
           if (!vm) return sendProblem(res, 404, "Not found", `VM ${vmId} does not exist.`);
+          if (!vmAccess(parityCtx, p)(vmId, viewOnly ? CONSOLE_VIEW_PERMISSIONS : CONSOLE_PERMISSIONS)) {
+            sso.recordAudit(p.username, "rbac.denied", pathname, "denied", { actual: p.role }, clientIp);
+            return sendProblem(res, 403, "Forbidden", "VM access denied.");
+          }
           const ticket = tickets.issue(vmId, p.sub, p.username, 60, { viewOnly });
           prefetchConsoleBackend(ticket.ticket, vmId);
           const prewarm = new URL(req.url || "/", "http://local").searchParams.get("prefetch") === "1";
@@ -1663,8 +1701,14 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
       if (pathname === "/api/v1/sso/users" && req.method === "POST") {
         const p = requireAuth(req, res, "Administrator", clientIp);
         if (!p) return;
-        const body = await readBody(req);
-        return sendJson(res, 201, sso.createUser(body as Parameters<SsoService["createUser"]>[0], p.username, clientIp));
+        // The caller picks the new password, so a borrowed session or API token could otherwise mint an approver.
+        if (p.auth_method !== "jwt" || p.sub.startsWith("client:")) {
+          return sendProblem(res, 403, "Confirm your identity", "Create accounts from an administrator sign-in, not an API token.", "interactive_session_required");
+        }
+        const { confirm_password, confirm_totp_code, ...input } = await readBody(req);
+        const refused = sso.confirmIdentity(p.sub, { confirm_password, confirm_totp_code }, clientIp);
+        if (refused) return sendProblem(res, refused.code === "too_many_attempts" ? 429 : 403, "Confirm your identity", refused.detail, refused.code);
+        return sendJson(res, 201, sso.createUser(input as Parameters<SsoService["createUser"]>[0], p.username, clientIp));
       }
       if (pathname === "/api/v1/sso/idps" && req.method === "GET") {
         const p = requireAuth(req, res, "ReadOnly", clientIp);
@@ -1807,15 +1851,30 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
       if (pathname === "/api/v1/tasks" && req.method === "GET") {
         const p = requireAuth(req, res, "ReadOnly", clientIp);
         if (!p) return;
-        return sendJson(res, 200, { items: fleet.listTasks(60) });
+        if (p.role === "Administrator") return sendJson(res, 200, { items: fleet.listTasks(60) });
+        const canRead = vmAccess(parityCtx, p);
+        const items: Record<string, unknown>[] = [];
+        for (const row of db.sqlite.prepare("SELECT * FROM tasks ORDER BY started_at DESC").iterate()) {
+          const task = visibleTaskRow(row, p, canRead);
+          if (!task) continue;
+          items.push(task);
+          if (items.length === 60) break;
+        }
+        return sendJson(res, 200, { items });
       }
       const taskAction = pathname.match(/^\/api\/v1\/tasks\/([A-Za-z0-9._-]{1,64})\/(cancel|retry)$/);
       if (taskAction && req.method === "POST") {
         const p = requireAuth(req, res, "Operator", clientIp);
         if (!p) return;
+        const canRead = vmAccess(parityCtx, p);
+        const taskId = taskAction[1]!;
+        if (p.role !== "Administrator") {
+          const existing = db.sqlite.prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
+          if (!existing || !visibleTaskRow(existing, p, canRead)) return sendProblem(res, 404, "Task not found", "Task not found.");
+        }
         try {
-          const updated = taskAction[2] === "cancel" ? fleet.cancelTask(taskAction[1]!, p.username) : fleet.retryTask(taskAction[1]!, p.username);
-          return sendJson(res, 200, updated);
+          const updated = taskAction[2] === "cancel" ? fleet.cancelTask(taskId, p.username) : fleet.retryTask(taskId, p.username);
+          return sendJson(res, 200, visibleTaskRow(updated, p, canRead));
         } catch (e) {
           const status = typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : 409;
           const title = status === 501 ? "Task not replayable" : status === 404 ? "Task not found" : "Task state conflict";
@@ -1827,7 +1886,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         const p = requireAuth(req, res, "ReadOnly", clientIp);
         if (!p) return;
         try {
-          return sendJson(res, 200, fleet.getTaskStatus(oneTask[1]!));
+          return sendJson(res, 200, visibleTaskStatus(parityCtx, oneTask[1]!, p));
         } catch (e) {
           return sendProblem(res, 404, "Not found", e instanceof Error ? e.message : String(e));
         }
@@ -1838,7 +1897,10 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         const sp = url.searchParams;
         const limit = sp.get("limit") ? Number(sp.get("limit")) : 100;
         const offset = sp.get("offset") ? Number(sp.get("offset")) : 0;
+        const canRead = vmAccess(parityCtx, p);
+        const guestVmIds = p.role === "Administrator" ? undefined : db.sqlite.prepare("SELECT id FROM vms").all().map((vm) => String(vm.id)).filter((id) => canRead(id));
         const queried = sso.queryAudit({
+          guestVmIds,
           actor: sp.get("actor") || undefined,
           action: sp.get("action") || undefined,
           tenantId: sp.get("tenant_id") || undefined,
@@ -1975,7 +2037,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
               .then(() => {
                 const res = getGuestExec(parityCtx, started.exec.id);
                 if (res && res.status === "exited" && res.exit_code === 0) {
-                  sso.recordAudit(claimed.username, "console.disconnect.lock_verified", claimed.vm_id, "success", { method: "guest_agent", command: lockArgv, guest_lock_verified: true });
+                  sso.recordAudit(claimed.username, "console.disconnect.lock_verified", claimed.vm_id, "success", { method: "guest_agent", argc: lockArgv.length, guest_lock_verified: true });
                 } else if (isLiveGuest && sendKey) {
                   sendKey(0xffeb, true);
                   sendKey(0x006c, true);
@@ -2012,7 +2074,8 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
 
     if (u.pathname === "/ws/events") {
       const token = u.searchParams.get("token");
-      const bearer = sso.verifyBearer(token ? `Bearer ${token}` : req.headers.authorization);
+      const auth = token ? `Bearer ${token}` : req.headers.authorization;
+      const bearer = sso.verifyBearer(auth);
       const principal = bearer && audienceAllows(bearer, "api", getIssuer()) ? bearer : null;
       if (!principal) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
@@ -2026,7 +2089,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         return;
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
-        eventSockets.add(ws);
+        eventSockets.set(ws, auth);
         ws.on("close", () => eventSockets.delete(ws));
         ws.send(JSON.stringify({ type: "connected", user: principal.username }));
       });
@@ -2075,6 +2138,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
     },
     async close(): Promise<void> {
       registerTlsReloader(null, reloadTlsContext);
+      await drainFleetOperator();
       haLeader.release();
       if (telemetryTimer) clearInterval(telemetryTimer);
       if (inventoryTimer) clearInterval(inventoryTimer);
@@ -2083,7 +2147,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
       if (tsdbPruneTimer) clearInterval(tsdbPruneTimer);
       drsLoop.stop();
       stopHygieneScan?.();
-      for (const s of eventSockets) s.close();
+      for (const s of eventSockets.keys()) s.close();
       wss.close();
       // End open A2A streams first, or server.close() would wait on them forever.
       a2a.closeStreams();

@@ -8,6 +8,8 @@ import {
   isLiveDriversEnabled,
   assertSafeHostAddress,
   assertSafeIdentifier,
+  libvirtDomainUuid,
+  SnapshotIdentityError,
   ALL_DRIVER_KINDS,
   type ConsoleEndpointInfo,
   type DriverExecutionResult,
@@ -432,6 +434,14 @@ export class FleetEngine {
     return () => this.listeners.delete(fn);
   }
 
+  /** Store a power state read back from the hypervisor after the action that caused it was already recorded. */
+  recordObservedPower(id: string, state: "poweredOn" | "poweredOff"): void {
+    const changed = this.db
+      .prepare("UPDATE vms SET power_state = ?, cpu_usage_pct = CASE WHEN ? THEN 0 ELSE cpu_usage_pct END, memory_usage_pct = CASE WHEN ? THEN 0 ELSE memory_usage_pct END WHERE id = ? AND power_state <> ?")
+      .run(state, state === "poweredOff" ? 1 : 0, state === "poweredOff" ? 1 : 0, id, state).changes;
+    if (Number(changed)) this.emit("vm.changed", { vm: this.db.prepare("SELECT * FROM vms WHERE id = ?").get(id) });
+  }
+
   private emit(type: string, payload: Record<string, unknown>): void {
     const ev = { type, timestamp: new Date().toISOString(), ...payload };
     for (const fn of this.listeners) {
@@ -823,7 +833,7 @@ export class FleetEngine {
     let removed = 0;
     const seen = new Set<string>();
     const updStmt = this.db.prepare(
-      "UPDATE vms SET name = ?, power_state = ?, vcpus = ?, memory_mb = ?, guest_os = ?, disk_gb = ?, mac_address = ?, ip_address = ?, tools_status = ?, is_template = ? WHERE id = ?",
+      "UPDATE vms SET name = ?, power_state = ?, vcpus = ?, memory_mb = ?, guest_os = ?, disk_gb = ?, mac_address = ?, ip_address = ?, tools_status = ?, is_template = ?, external_id = ? WHERE id = ?",
     );
     const insStmt = this.db.prepare(
       `INSERT INTO vms (id, host_id, datastore_id, network_id, name, guest_os, vcpus, memory_mb, disk_gb, power_state, ip_address, mac_address, tools_status, is_template, notes, external_id, created_at)
@@ -845,8 +855,16 @@ export class FleetEngine {
       const byExternal = snap.map;
       for (const r of remote) {
         seen.add(r.external_id);
-        const cur = byExternal.get(r.external_id);
+        let cur = byExternal.get(r.external_id);
+        if (!cur && host.driver === "kvm-ssh" && libvirtDomainUuid(r.external_id)) {
+          const legacy = local.filter((v) => v.name === r.name &&
+            (!v.external_id || (!seen.has(v.external_id) && (/^kvm-\d+$/.test(v.external_id) || v.external_id === `kvm-${v.name}`))));
+          if (legacy.length === 1) cur = legacy[0];
+        }
         if (cur) {
+          const externalId = host.driver === "kvm-ssh" ? r.external_id : cur.external_id;
+          if (cur.external_id) seen.add(cur.external_id);
+          const powerState = r.power_state === "unknown" ? cur.power_state : r.power_state;
           const vcpus = r.vcpus ?? cur.vcpus;
           const mem = r.memory_mb ?? cur.memory_mb;
           const guestOs = r.guest_os ?? cur.guest_os;
@@ -856,11 +874,11 @@ export class FleetEngine {
           const tools = r.tools_status ?? cur.tools_status;
           const isTemplate = r.is_template ? 1 : 0;
           if (
-            cur.name !== r.name || cur.power_state !== r.power_state || cur.vcpus !== vcpus || cur.memory_mb !== mem ||
+            cur.name !== r.name || cur.power_state !== powerState || cur.vcpus !== vcpus || cur.memory_mb !== mem ||
             cur.guest_os !== guestOs || cur.disk_gb !== disk || cur.mac_address !== mac || cur.ip_address !== ip || cur.tools_status !== tools ||
-            Number(cur.is_template) !== isTemplate
+            Number(cur.is_template) !== isTemplate || cur.external_id !== externalId
           ) {
-            updStmt.run(r.name, r.power_state, vcpus, mem, guestOs, disk, mac, ip, tools, isTemplate, cur.id);
+            updStmt.run(r.name, powerState, vcpus, mem, guestOs, disk, mac, ip, tools, isTemplate, externalId, cur.id);
             updated++;
           }
           continue;
@@ -885,6 +903,7 @@ export class FleetEngine {
           updated++;
           continue;
         }
+        if (r.power_state === "unknown") continue;
         const id = `vm-${crypto.randomUUID().slice(0, 8)}`;
         const mac = r.mac_address ?? "00:00:00:00:00:00";
         const isTemplate = r.is_template ? 1 : 0;
@@ -1333,10 +1352,10 @@ export class FleetEngine {
   async resolveConsoleBackend(vmId: string): Promise<ConsoleBackend> {
     const vm = this.db.prepare("SELECT * FROM vms WHERE id = ?").get(vmId) as VmRow | undefined;
     if (!vm) return { kind: "unavailable", reason: `VM ${vmId} not found` };
-    if (vm.vnc_backend && vm.vnc_backend.startsWith("tcp://")) return { kind: "tcp", url: vm.vnc_backend, source: "vm vnc_backend" };
     const host = this.getHostRow(vm.host_id);
     if (!host) return { kind: "unavailable", reason: `Host ${vm.host_id} not found` };
     if (host.driver === "simulator") return { kind: "simulated" };
+    if (vm.vnc_backend && vm.vnc_backend.startsWith("tcp://")) return { kind: "tcp", url: vm.vnc_backend, source: "vm vnc_backend" };
     let ep: ConsoleEndpointInfo;
     try {
       ep = await this.drivers.get(host.driver).getConsoleEndpoint(host, this.toVmSpec(vm));
@@ -2085,7 +2104,15 @@ export class FleetEngine {
         "vm.snapshot.create",
         vmId,
         actor,
-        () => this.drivers.get(host.driver).createSnapshot(host, this.toVmSpec(vm), name),
+        async () => {
+          const result = await this.drivers.get(host.driver).createSnapshot(host, this.toVmSpec(vm), name);
+          if (result.ok && result.live_executed) {
+            const identity = typeof result.data?.external_id === "string" ? result.data.external_id : null;
+            const power = result.data?.restore_power_state === "poweredOff" ? "poweredOff" : vm.power_state;
+            this.db.prepare("UPDATE snapshots SET external_id = ?, power_state = ? WHERE id = ?").run(identity, power, snapId);
+          }
+          return result;
+        },
         () => this.restoreVm(before),
       );
     }
@@ -2099,22 +2126,28 @@ export class FleetEngine {
     if (!host) throw new Error(`Host ${vm.host_id} not found`);
 
     const driverRes = await this.drivers.get(host.driver).createSnapshot(host, this.toVmSpec(vm), name);
-    if (!driverRes.ok) {
+    if (!driverRes.ok || !driverRes.live_executed || driverRes.dry_run) {
       this.recordTask("vm.snapshot.create", "vm", vmId, vm.name, actor, "error", this.formatDriverSummary(driverRes));
       throw new Error(driverRes.detail);
     }
-    const current = this.db.prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1").get(vmId) as { id: string } | undefined;
-    this.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
+    const identity = typeof driverRes.data?.external_id === "string" ? driverRes.data.external_id : null;
+    if ((host.driver === "hostd" || host.driver === "proxmox" || host.driver === "kvm-ssh") && !identity) {
+      throw new Error("Created snapshot has no native identity.");
+    }
+    const power = driverRes.data?.restore_power_state === "poweredOff" ? "poweredOff" : vm.power_state;
     const snapId = `snap-${crypto.randomUUID().slice(0, 8)}`;
-    const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `
-      INSERT INTO snapshots (id, vm_id, parent_id, name, description, power_state, vcpus, memory_mb, is_current, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-    `,
-      )
-      .run(snapId, vmId, current?.id ?? null, name, description, vm.power_state, vm.vcpus, vm.memory_mb, now);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.db.prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1").get(vmId) as { id: string } | undefined;
+      this.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
+      this.db.prepare(`INSERT INTO snapshots (id, vm_id, parent_id, name, description, power_state, vcpus, memory_mb, is_current, created_at, external_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(snapId, vmId, current?.id ?? null, name, description,
+        power, vm.vcpus, vm.memory_mb, new Date().toISOString(), identity);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
     const snap = this.db.prepare("SELECT * FROM snapshots WHERE id = ?").get(snapId) as Record<string, unknown>;
     this.recordTask("vm.snapshot.create", "vm", vmId, vm.name, actor, "success", this.formatDriverSummary(driverRes));
     this.sso.recordAudit(actor, "vm.snapshot.create", vmId, "success", { snapshot_id: snapId, name, driver: host.driver, driver_execution: driverRes });
@@ -2140,14 +2173,15 @@ export class FleetEngine {
         "vm.snapshot.revert",
         vmId,
         actor,
-        () => this.drivers.get(host.driver).revertSnapshot(host, this.toVmSpec(vm), String(snap.name)),
+        () => this.drivers.get(host.driver).revertSnapshot(host, this.toVmSpec(vm), String(snap.name),
+          typeof snap.external_id === "string" ? snap.external_id : undefined),
         () => this.restoreVm(before),
       );
     }
     return this.getVm(vmId);
   }
 
-  async revertSnapshotAsync(vmId: string, snapId: string, actor: string) {
+  async revertSnapshotAsync(vmId: string, snapId: string, actor: string, expectedIdentity?: string) {
     this.assertNotProtected(vmId);
     const snap = this.db.prepare("SELECT * FROM snapshots WHERE id = ? AND vm_id = ?").get(snapId, vmId) as Record<string, unknown> | undefined;
     if (!snap) throw new Error("Snapshot not found");
@@ -2155,14 +2189,24 @@ export class FleetEngine {
     const host = this.getHostRow(vm.host_id);
     if (!host) throw new Error(`Host ${vm.host_id} not found`);
 
-    const driverRes = await this.drivers.get(host.driver).revertSnapshot(host, this.toVmSpec(vm), String(snap.name));
-    if (!driverRes.ok) {
+    const identity = typeof snap.external_id === "string" ? snap.external_id : undefined;
+    if (expectedIdentity !== undefined && identity !== expectedIdentity) throw new SnapshotIdentityError();
+    const driverRes = await this.drivers.get(host.driver).revertSnapshot(host, this.toVmSpec(vm), String(snap.name), identity);
+    if (!driverRes.ok || !driverRes.live_executed || driverRes.dry_run) {
       this.recordTask("vm.snapshot.revert", "vm", vmId, vm.name, actor, "error", this.formatDriverSummary(driverRes));
       throw new Error(driverRes.detail);
     }
-    this.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
-    this.db.prepare("UPDATE snapshots SET is_current = 1 WHERE id = ?").run(snapId);
-    this.db.prepare("UPDATE vms SET power_state = ?, vcpus = ?, memory_mb = ? WHERE id = ?").run(String(snap.power_state), Number(snap.vcpus), Number(snap.memory_mb), vmId);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
+      const changed = this.db.prepare("UPDATE snapshots SET is_current = 1 WHERE id = ? AND vm_id = ?").run(snapId, vmId);
+      if (Number(changed.changes) !== 1) throw new Error("Restored snapshot no longer exists in inventory.");
+      this.db.prepare("UPDATE vms SET power_state = ?, vcpus = ?, memory_mb = ? WHERE id = ?").run(String(snap.power_state), Number(snap.vcpus), Number(snap.memory_mb), vmId);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
     this.recordTask("vm.snapshot.revert", "vm", vmId, vm.name, actor, "success", this.formatDriverSummary(driverRes));
     this.sso.recordAudit(actor, "vm.snapshot.revert", vmId, "success", { snapshot_id: snapId, driver: host.driver, driver_execution: driverRes });
     return { ...this.getVm(vmId)!, driver_execution: driverRes };

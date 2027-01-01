@@ -20,6 +20,7 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
   const [models, setModels] = useState<Record<string, string[]>>({});
   const [device, setDevice] = useState<{ user_code: string; verification_uri: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
     const r = await fetch("/api/v1/ai/providers", { headers });
@@ -30,7 +31,7 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
   }, [props.token]);
 
   useEffect(() => {
-    void load();
+    load().finally(() => setLoaded(true));
     const q = new URLSearchParams(window.location.search);
     if (q.get("ai_connected")) setNote(`Connected ${q.get("ai_connected")}.`);
     if (q.get("ai_error")) setNote(`Error: ${q.get("ai_error")}`);
@@ -101,6 +102,8 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
   }
 
 
+  if (!loaded) return <div className="card os-gen-muted os-view-loading" role="status">Loading view…</div>;
+
   return (
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="row"><Bot size={16} /> <strong>AI providers for the assistant</strong></div>
@@ -116,7 +119,7 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
             {p.connected ? (
               <>
                 <div className="row" style={{ gap: 6 }}>
-                  <select
+                  <select aria-label={`Model for ${p.name}`}
                     className="input"
                     style={{ flex: 1, minWidth: 0 }}
                     value={p.model ?? ""}
@@ -152,13 +155,13 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
                   </button>
                 )}
                 {p.auth.includes("api_key") && (
-                  <div className="row" style={{ gap: 6 }}>
-                    <input
+                  <div className="row" style={{ gap: 6, marginTop: "auto" }}>
+                    <input aria-label={p.id === "github" ? "GitHub token" : `API key for ${p.name}`}
                       className="input mono"
                       type="password"
                       data-agent-secret="true"
                       autoComplete="off"
-                      placeholder={p.id === "github" ? "GitHub token (Models: read)" : "API key"}
+                      placeholder={p.id === "github" ? "GitHub token" : "API key"}
                       value={keys[p.id] ?? ""}
                       onChange={(e) => setKeys((k) => ({ ...k, [p.id]: e.target.value }))}
                       style={{ flex: 1, minWidth: 0 }}
@@ -167,16 +170,14 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
                       type="button"
                       className="btn"
                       disabled={!keys[p.id]}
-                      aria-label={`Connect ${p.name} API key`}
-                      data-tooltip="Save API key"
-                      data-tooltip-tier="fast"
+                      aria-label={`Connect ${p.name} with this key`}
                       onClick={() => connectKey(p)}
                     >
-                      <KeyRound size={13} aria-hidden="true" />
+                      <KeyRound size={13} aria-hidden="true" /> Connect
                     </button>
                   </div>
                 )}
-                <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>{p.key_help}</div>
+                <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>{p.id === "github" && !p.device_flow_ready ? "Fine-grained token with Models: read" : p.key_help}</div>
               </>
             ) : (
               <div style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>An administrator connects providers.</div>

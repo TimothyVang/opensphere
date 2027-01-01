@@ -11,6 +11,7 @@ export function AiAutomationView({ token }: Props) {
   const [drivers, setDrivers] = useState<Array<Record<string, unknown>>>([]);
   const [selectedTool, setSelectedTool] = useState("opensphere_drs_analyze");
   const [toolArgs, setToolArgs] = useState('{"cluster_id":"cls-prod"}');
+  const [loaded, setLoaded] = useState(false);
   const [toolOut, setToolOut] = useState<string>("");
 
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
@@ -24,7 +25,7 @@ export function AiAutomationView({ token }: Props) {
       setAgentCard(card);
       setMcpTools(rpc.result?.tools || []);
       setDrivers(drv.items || []);
-    });
+    }).finally(() => setLoaded(true));
   }, [token]);
 
   async function invokeTool() {
@@ -47,6 +48,8 @@ export function AiAutomationView({ token }: Props) {
       setToolOut(err instanceof Error ? err.message : String(err));
     }
   }
+
+  if (!loaded) return <div className="card os-gen-muted os-view-loading" role="status">Loading view…</div>;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -74,12 +77,12 @@ export function AiAutomationView({ token }: Props) {
         </div>
 
         <div className="row">
-          <select className="select mono" value={selectedTool} onChange={(e) => setSelectedTool(e.target.value)} style={{ minWidth: 260 }}>
+          <select aria-label="Tool to run" className="select mono" value={selectedTool} onChange={(e) => setSelectedTool(e.target.value)} style={{ minWidth: 260 }}>
             {mcpTools.map((t) => (
               <option key={t.name} value={t.name}>{t.name}</option>
             ))}
           </select>
-          <input className="input mono" style={{ flex: 1 }} value={toolArgs} onChange={(e) => setToolArgs(e.target.value)} placeholder='{"cluster_id":"cls-prod"}' />
+          <input aria-label="Tool arguments (JSON)" className="input mono" style={{ flex: 1 }} value={toolArgs} onChange={(e) => setToolArgs(e.target.value)} placeholder='{"cluster_id":"cls-prod"}' />
           <button className="btn primary" onClick={invokeTool}><Play size={13} /> Execute MCP Tool</button>
         </div>
 

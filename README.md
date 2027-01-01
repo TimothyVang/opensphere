@@ -24,22 +24,21 @@ Open **[http://127.0.0.1:8443](http://127.0.0.1:8443)** and sign in as `admin`. 
 
 ## Try a sample fleet
 
-To explore the screenshot above without connecting a hypervisor, stop the server with `Ctrl+C` and run this from the repository root. It uses a separate database for test fixtures.
+After `npm ci` and `npm run build`, run this from the repository root. You can leave your normal OpenSphere server running.
 
 ```sh
-OPENSPHERE_DATA_DIR=./data/demo OPENSPHERE_TEST_FIXTURES=1 OPENSPHERE_ENABLE_LIVE_DRIVERS=0 npm start
+npm run demo
 ```
 
-<details>
-<summary>Windows PowerShell</summary>
+Open the printed loopback URL and sign in as `admin` with the generated demo password. In **Fleet**, follow **Practice a snapshot rollback** on `ubuntu-app-01`: take a snapshot, shut down the simulated VM, then revert to `clean-baseline`. Check that the VM returns to **Running** and the baseline is **Current**, with your new snapshot still in the tree.
 
-```powershell
-cmd /c "set OPENSPHERE_DATA_DIR=./data/demo&&set OPENSPHERE_TEST_FIXTURES=1&&set OPENSPHERE_ENABLE_LIVE_DRIVERS=0&&npm start"
-```
+The demo uses a fresh temporary database with live hypervisor drivers and browser automation disabled. No guest OS boots. `Ctrl+C` stops the server and discards your changes.
 
-</details>
+## Manage several VMs with Mission Control
 
-Sign in with the **demo database's** credentials. In **Fleet**, choose `ubuntu-app-01` and look for `clean-baseline` under **Snapshot Tree**. Stop the demo and run `npm start` to return to your original inventory.
+Run `npm run demo`, sign in as the demo administrator and open **Mission Control**. Select the sample VMs, choose **Inspect inventory**, submit and approve. Approving asks for the demo administrator's password again, so an agent or script using your browser session cannot approve its own plan. Each VM reports its own inventory findings. To try a rolling job, select two powered-on sample VMs, choose guest execution and use `["hostname"]` with concurrency 1. This is a simulator, not a guest OS.
+
+With an assistant provider configured, try: *Check every VM for health issues. Propose a snapshot named before-update on ubuntu-app-01 and k8s-worker-01. Wait for my review.* Inspect the exact targets and steps before approval. See [operator controls and limits](docs/OPERATIONS.md#mission-control).
 
 ## Connect a host
 

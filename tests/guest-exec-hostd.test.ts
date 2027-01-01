@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import net from "node:net";
+import { OpenSphereHostdAdapter, type HypervisorHost, type HypervisorVmSpec } from "../apps/server/src/drivers/index.js";
 import { fakeSocketPath, startFakeQmp, type FakeQmpCommand, type FakeQmpServer } from "./fakes/fake-qmp.js";
 import { guestAgentDeps, guestAgentQemuArgs, qgaCall, qgaSocketPath } from "../apps/hostd/src/guest-agent.js";
 
@@ -239,4 +240,103 @@ test("hostd guest-exec / guest-exec-status over QGA: argv, stdin, base64 decode,
   assert.match(String(spawnFail.json.error), /No such file/);
   assert.equal((await get("/vm-g/guest/exec/notapid")).status, 404);
   assert.equal((await get("/vm-missing/guest/exec")).status, 404);
+});
+
+test("hostd guest shutdown/reboot: qemu-ga without a reply, refusal, ACPI fallback, and HA intent", async (t) => {
+  const { createHostdApp } = await import("../apps/hostd/src/index.js");
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "osst-gpower-"));
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), "osst-gpower-ds-"));
+  const children = new Map<string, ReturnType<typeof spawn>>();
+  const idle = (id: string) => {
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, "fakes", "idle-child.mjs")], { stdio: "ignore" });
+    children.set(id, child);
+    return child.pid!;
+  };
+  const silent: FakeQmpServer = await startFakeQmp((c) => (c.execute === "guest-shutdown" ? { silent: true } : undefined), { greeting: false });
+  const refusing: FakeQmpServer = await startFakeQmp(() => ({ error: { class: "GenericError", desc: "shutdown is disabled" } }), { greeting: false });
+  const qmp: FakeQmpServer = await startFakeQmp((c) => (c.execute === "system_powerdown" ? { return: {} } : undefined));
+  const ids = ["vm-agent", "vm-crash", "vm-refuse", "vm-acpi"];
+  fs.writeFileSync(
+    path.join(stateDir, "vms.json"),
+    JSON.stringify([...ids.map((id) => vmRecord(id, { pid: idle(id), qmp_socket: qmp.path })), vmRecord("vm-off", { power_state: "poweredOff" }), vmRecord("vm-paused", { power_state: "suspended", pid: idle("vm-paused") })]),
+  );
+  const registry = path.join(shared, ".opensphere-ha", "vms");
+  fs.mkdirSync(registry, { recursive: true });
+  for (const vm_id of ids) fs.writeFileSync(path.join(registry, `${vm_id}.json`), JSON.stringify({ vm_id, owner: "gp-a", epoch: 1, spec: {}, updated_at: new Date().toISOString() }));
+  const registered = (id: string) => fs.existsSync(path.join(registry, `${id}.json`));
+
+  const prev = { ...guestAgentDeps };
+  guestAgentDeps.socketFor = (vm) => (vm.id === "vm-acpi" ? null : vm.id === "vm-refuse" ? refusing.path : silent.path);
+  guestAgentDeps.isRunning = (vm) => vm.power_state === "poweredOn";
+  const start = () => createHostdApp({ host: "127.0.0.1", port: 0, advertiseHost: "127.0.0.1", token: "t0k", hostId: "gp-a", stateDir, datastores: {} });
+  let hostd = start();
+  let base = `http://127.0.0.1:${await hostd.listen()}/host/v1`;
+  const call = async (method: string, route: string, body?: unknown) => {
+    const r = await fetch(`${base}${route}`, { method, headers: { Authorization: "Bearer t0k", "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, json: (await r.json()) as Record<string, unknown> };
+  };
+  const exited = (id: string) => new Promise<void>((resolve) => children.get(id)!.once("exit", () => resolve()).kill());
+  t.after(async () => {
+    Object.assign(guestAgentDeps, prev);
+    await hostd.close();
+    for (const child of children.values()) child.kill();
+    await Promise.all([silent.close(), refusing.close(), qmp.close()]);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(shared, { recursive: true, force: true });
+  });
+  assert.equal((await call("PUT", "/ha", { cluster_id: "c1", host_id: "gp-a", datastore_dir: shared, interval_ms: 60_000, peers: [] })).status, 200);
+
+  // qemu-ga never confirms guest-shutdown: silence after delivery is acceptance, and the VM is still on until it exits
+  const asked = await call("POST", "/vms/vm-agent/power", { action: "shutdown" });
+  assert.equal(asked.status, 202, JSON.stringify(asked.json));
+  assert.equal(asked.json.guest_power_method, "guest-agent");
+  assert.equal(asked.json.power_state, "poweredOn");
+  assert.deepEqual(silent.commands, [{ execute: "guest-shutdown", arguments: { mode: "powerdown" } }]);
+  assert.ok(registered("vm-agent"), "HA still protects the VM while the guest is running");
+  await exited("vm-agent");
+  assert.equal((await call("GET", "/vms/vm-agent")).json.power_state, "poweredOff");
+  assert.ok(!registered("vm-agent"), "a requested shutdown must not be restarted by HA");
+
+  // an exit nobody asked for stays registered, so HA still recovers it; the same after a reboot request
+  assert.equal((await call("POST", "/vms/vm-crash/power", { action: "reboot" })).status, 202);
+  assert.deepEqual(silent.commands.at(-1)?.arguments, { mode: "reboot" });
+  await exited("vm-crash");
+  assert.equal((await call("GET", "/vms/vm-crash")).json.power_state, "poweredOff");
+  assert.ok(registered("vm-crash"));
+
+  // a refusal is reported, not overridden through ACPI, and leaves no shutdown intent behind
+  const refused = await call("POST", "/vms/vm-refuse/power", { action: "shutdown" });
+  assert.equal(refused.status, 422);
+  assert.match(String(refused.json.error), /shutdown is disabled/);
+  assert.deepEqual(qmp.commands, []);
+  await exited("vm-refuse");
+  await call("GET", "/vms/vm-refuse");
+  assert.ok(registered("vm-refuse"));
+
+  // no agent: a shutdown presses the ACPI power button, a reboot has no such fallback; driven through the control plane's driver
+  const adapter = new OpenSphereHostdAdapter((url, init) => fetch(url, { ...init, headers: { ...init?.headers, Authorization: "Bearer t0k" } }));
+  const host = { id: "gp-a", address: base.replace(/\/host\/v1$/, "") } as HypervisorHost;
+  const acpi = await adapter.guestPower(host, { id: "vm-acpi" } as HypervisorVmSpec, "shutdown");
+  assert.equal(acpi.live_executed, true);
+  assert.match(String(acpi.detail), /ACPI power button/);
+  await assert.rejects(adapter.guestPower(host, { id: "vm-refuse" } as HypervisorVmSpec, "shutdown"));
+  assert.deepEqual((qmp.commands as Array<{ execute: string }>).map((c) => c.execute), ["system_powerdown"]);
+  const noReboot = await call("POST", "/vms/vm-acpi/power", { action: "reboot" });
+  assert.equal(noReboot.status, 409);
+  assert.match(String(noReboot.json.error), /qemu-ga/);
+
+  assert.equal((await call("POST", "/vms/vm-off/power", { action: "shutdown" })).status, 409);
+  assert.equal((await call("POST", "/vms/vm-paused/power", { action: "shutdown" })).status, 409);
+
+  // the guest finishes while hostd is down: the restart completes the shutdown, and a crash in that time stays protected.
+  // close() powers VMs off, so put back what a killed hostd would have left behind.
+  const records = fs.readFileSync(path.join(stateDir, "vms.json"));
+  await hostd.close();
+  fs.writeFileSync(path.join(stateDir, "vms.json"), records);
+  for (const vm_id of ["vm-acpi", "vm-paused"]) fs.writeFileSync(path.join(registry, `${vm_id}.json`), JSON.stringify({ vm_id, owner: "gp-a", epoch: 1, spec: {}, updated_at: new Date().toISOString() }));
+  hostd = start();
+  assert.ok(!registered("vm-acpi"), "a shutdown that finished during the restart must not be undone by HA");
+  assert.ok(registered("vm-paused"));
+  base = `http://127.0.0.1:${await hostd.listen()}/host/v1`;
+  assert.equal((await call("GET", "/vms/vm-acpi")).json.power_state, "poweredOff");
 });

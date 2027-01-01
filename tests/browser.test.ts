@@ -63,6 +63,7 @@ test("MCP browser tools drive a real Chrome: open, observe, fill, select, check,
     res.writeHead(200, { "content-type": "text/html" });
     if (req.url?.startsWith("/results")) res.end(`<!doctype html><title>Results</title><p>You searched ${new URL(req.url, "http://x").searchParams.get("q")}</p>`);
     else if (req.url === "/borrow") res.end("<!doctype html><title>Borrow me</title><p>user tab</p>");
+    else if (req.url === "/console") res.end(fs.readFileSync("apps/web/index.html"));
     else res.end(PAGE);
   });
   await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
@@ -167,6 +168,29 @@ test("MCP browser tools drive a real Chrome: open, observe, fill, select, check,
     await fetch(`${base}/api/v1/browser/disconnect`, { method: "POST", headers: { authorization: `Bearer ${admin}` } });
     const reopened = await result("opensphere_browser_open", { url: `${siteUrl}/results?q=again` });
     assert.match(reopened.text, /You searched again/);
+
+    // The OpenSphere console is off limits: an agent there could approve its own missions.
+    const refused = async (name: string, args: Json) => {
+      const r = await rpc("tools/call", { name, arguments: args });
+      assert.equal(r.isError, true, name);
+      assert.match(JSON.stringify(r.content), /cannot use the OpenSphere console/, name);
+    };
+    await refused("opensphere_browser_open", { url: `${siteUrl}/console` });
+    const reach = (await result("opensphere_browser_open", { url: siteUrl })).tab_id as string;
+    await refused("opensphere_browser_tab", { tab_id: reach, action: "navigate", url: `${siteUrl}/console` });
+    const dropped = await rpc("tools/call", { name: "opensphere_browser_observe", arguments: { tab_id: reach } });
+    assert.match(JSON.stringify(dropped.content), /Unknown tab/, "a refused tab is let go");
+    // A tab that turns into the console after it was opened, here by holding its session, is refused by every tool.
+    for (const [name, args] of [
+      ["opensphere_browser_observe", {}],
+      ["opensphere_browser_evaluate", { expression: "1" }],
+      ["opensphere_browser_act", { action: "press", key: "Enter" }],
+      ["opensphere_browser_tab", { action: "reload" }],
+    ] as const) {
+      const { tab_id } = await result("opensphere_browser_open", { url: siteUrl });
+      await result("opensphere_browser_evaluate", { tab_id, expression: "sessionStorage.setItem('opensphere_token', 'x')" });
+      await refused(name, { tab_id, ...args });
+    }
   } finally {
     for (const k of keys) {
       if (prev[k] === undefined) delete process.env[k];

@@ -324,7 +324,7 @@ export function DvsManagementPanel({ token, hosts, role = "Administrator", onRef
             </div>
 
             {dvs.portgroups.length > 0 ? (
-              <table className="table">
+              <table className="table stack">
                 <thead>
                   <tr>
                     <th>Portgroup</th>
@@ -339,10 +339,10 @@ export function DvsManagementPanel({ token, hosts, role = "Administrator", onRef
                   {dvs.portgroups.map((pg) => (
                     <tr key={pg.ref}>
                       <td className="mono">{pg.name}</td>
-                      <td className="mono">{pg.ref}</td>
-                      <td>{pg.type}</td>
-                      <td>{pg.num_ports}</td>
-                      <td className="mono">{formatVlan(pg)}</td>
+                      <td data-label="Ref" className="mono">{pg.ref}</td>
+                      <td data-label="Binding">{pg.type}</td>
+                      <td data-label="Ports">{pg.num_ports}</td>
+                      <td data-label="VLAN" className="mono">{formatVlan(pg)}</td>
                       {canManage && (
                         <td>
                           <button

@@ -30,8 +30,7 @@ import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { canonicalizeAgentCard } from "@a2a-js/sdk";
-import type { AuthPrincipal } from "../sso/oidc.js";
-import { hasRole } from "../sso/oidc.js";
+import { hasRole, type AuthPrincipal, type Role } from "../sso/oidc.js";
 import { createRsaSigningKeyPair, exportSigningKeyPairToPem, importRsaSigningKeyPairFromPem, type SigningKeyPair } from "../sso/crypto.js";
 import { MCP_TOOLS, resolveToolName, safeErrorMessage, type McpToolDef, type OpenSphereMcpHandler, type ToolOutcome } from "../mcp/mcp-server.js";
 import { PushDispatcher, validatePushUrl, type PushTarget } from "./a2a-push.js";
@@ -510,6 +509,7 @@ export class OpenSphereA2aHandler {
         id TEXT PRIMARY KEY,
         context_id TEXT NOT NULL,
         owner_sub TEXT NOT NULL,
+        owner_role TEXT,
         state TEXT NOT NULL,
         status_timestamp TEXT NOT NULL,
         task_json TEXT NOT NULL
@@ -531,6 +531,9 @@ export class OpenSphereA2aHandler {
       );
       CREATE INDEX IF NOT EXISTS idx_a2a_push_task ON a2a_push_configs(task_id);
     `);
+    if (!this.db.prepare("PRAGMA table_info(a2a_tasks)").all().some((c) => c.name === "owner_role")) {
+      this.db.exec("ALTER TABLE a2a_tasks ADD COLUMN owner_role TEXT");
+    }
     this.cardKey = this.loadOrCreateCardKey();
     this.reconcileInterruptedTasks();
   }
@@ -829,7 +832,10 @@ export class OpenSphereA2aHandler {
             // the credentials were only ever held in memory (e.g. the server restarted): never send "***" as one
             task.status = { state: "failed", timestamp: nowIso(), message: this.agentMessage(task, "The call's credentials are not kept once the server restarts; send the request again.") };
           } else {
-            done = this.applyOutcome(task, pending.skill, this.mcp.callTool(pending.skill, full ?? pending.arguments, principal), textOnly, principal);
+            // A higher-role credential may confirm, but never add output produced at a higher role.
+            const owner = this.taskAuth(task.id, principal);
+            const execution = { ...principal, role: owner.owner_role ?? "Administrator" };
+            done = this.applyOutcome(task, pending.skill, this.mcp.callTool(pending.skill, full ?? pending.arguments, execution), textOnly, execution);
           }
         } else {
           task.pending = undefined;
@@ -1079,12 +1085,17 @@ export class OpenSphereA2aHandler {
 
   // ---- Persistence ----
 
-  private load(id: string, principal: AuthPrincipal): TaskRec {
+  private taskAuth(id: string, principal: AuthPrincipal) {
     if (!id) throw errParams("id is required");
-    const row = this.db.prepare("SELECT task_json, owner_sub FROM a2a_tasks WHERE id = ?").get(id) as { task_json: string; owner_sub: string } | undefined;
-    // Another principal's task is reported as missing rather than forbidden, to avoid leaking IDs.
-    if (!row || row.owner_sub !== principal.sub) throw errTaskNotFound(id);
-    return JSON.parse(row.task_json) as TaskRec;
+    const row = this.db.prepare("SELECT task_json, owner_sub, owner_role FROM a2a_tasks WHERE id = ?").get(id) as
+      { task_json: string; owner_sub: string; owner_role: Role | null } | undefined;
+    // Unreadable tasks are reported as missing rather than forbidden, to avoid leaking IDs.
+    if (!row || row.owner_sub !== principal.sub || !hasRole(principal, row.owner_role ?? "Administrator")) throw errTaskNotFound(id);
+    return row;
+  }
+
+  private load(id: string, principal: AuthPrincipal): TaskRec {
+    return JSON.parse(this.taskAuth(id, principal).task_json) as TaskRec;
   }
 
   private loadAny(id: string): TaskRec | null {
@@ -1092,13 +1103,13 @@ export class OpenSphereA2aHandler {
     return row ? (JSON.parse(row.task_json) as TaskRec) : null;
   }
 
-  private save(task: TaskRec, principal: Pick<AuthPrincipal, "sub">, prev: TaskRec | null): void {
+  private save(task: TaskRec, principal: Pick<AuthPrincipal, "sub"> & Partial<Pick<AuthPrincipal, "role">>, prev: TaskRec | null): void {
     this.db
       .prepare(
-        `INSERT INTO a2a_tasks (id, context_id, owner_sub, state, status_timestamp, task_json) VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO a2a_tasks (id, context_id, owner_sub, owner_role, state, status_timestamp, task_json) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET state = excluded.state, status_timestamp = excluded.status_timestamp, task_json = excluded.task_json`,
       )
-      .run(task.id, task.contextId, principal.sub, task.status.state, task.status.timestamp, JSON.stringify(task));
+      .run(task.id, task.contextId, principal.sub, principal.role ?? null, task.status.state, task.status.timestamp, JSON.stringify(task));
     if (prev && prev.status.state === task.status.state && prev.artifacts.length === task.artifacts.length && prev.status.timestamp === task.status.timestamp) return;
     for (const fn of this.subscribers.get(task.id) ?? []) fn(task, prev);
     if (prev) this.notify(task, prev);
@@ -1113,8 +1124,9 @@ export class OpenSphereA2aHandler {
       if (!Number.isInteger(decoded) || decoded < 0) throw errParams("Invalid pageToken");
       offset = decoded;
     }
-    const where = ["owner_sub = ?"];
-    const args: Array<string | number> = [principal.sub];
+    const roles = (["ReadOnly", "ConsoleOnly", "Operator", "Administrator"] as const).filter((role) => hasRole(principal, role));
+    const where = ["owner_sub = ?", `COALESCE(owner_role, 'Administrator') IN (${roles.map(() => "?").join(", ")})`];
+    const args: Array<string | number> = [principal.sub, ...roles];
     if (typeof params.contextId === "string" && params.contextId) {
       where.push("context_id = ?");
       args.push(params.contextId);
@@ -1160,13 +1172,14 @@ export class OpenSphereA2aHandler {
       this.activeStreams.delete(cancel);
       resolveCancelled();
     };
-    this.activeStreams.add(cancel);
     if (op === "SubscribeToTask") {
       const task = this.load(String(params.id ?? ""), principal);
       if (TERMINAL.has(task.status.state)) throw errUnsupported(`Task ${task.id} is already in terminal state ${task.status.state}`);
+      this.activeStreams.add(cancel);
       return { cancel, run: (emit) => this.follow(task, d, emit, cancelled, true) };
     }
     const out = await this.send(params, principal, d);
+    this.activeStreams.add(cancel);
     return {
       cancel,
       run: async (emit) => {

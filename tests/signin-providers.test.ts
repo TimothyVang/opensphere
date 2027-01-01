@@ -42,7 +42,7 @@ test("Console sign-in with GitHub: PKCE, allowlist roles, one-time browser hand-
     const admin = ((await (await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "OpenSphere!2026" }) })).json()) as Json).access_token as string;
     const addIdp = async (body: Json) =>
       (await (await fetch(`${base}/api/v1/sso/idps`, { method: "POST", headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as Json;
-    await addIdp({ id: "github", name: "GitHub", provider_type: "github", client_id: "Iv1.fake", client_secret: "shh", allowed_identities: "github:octo=Operator", enabled: true });
+    await addIdp({ id: "github", name: "GitHub", provider_type: "github", client_id: "Iv1.fake", client_secret: "shh", allowed_identities: "github:octo=Administrator", enabled: true });
     await addIdp({ id: "github-closed", name: "GitHub (no list)", provider_type: "github", client_id: "Iv1.other", client_secret: "shh", enabled: true });
 
     const providers = ((await (await fetch(`${base}/api/v1/auth/providers`)).json()) as Json).items as Json[];
@@ -69,7 +69,16 @@ test("Console sign-in with GitHub: PKCE, allowlist roles, one-time browser hand-
     const session = (await (await fetch(`${base}/api/v1/auth/federation/handoff`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) })).json()) as Json;
     assert.ok(session.access_token);
     const me = ((await (await fetch(`${base}/api/v1/auth/me`, { headers: { authorization: `Bearer ${session.access_token}` } })).json()) as Json).user;
-    assert.equal(me.role, "Operator");
+    assert.equal(me.role, "Administrator");
+    const fleetControl = (action: string) => fetch(`${base}/api/v1/fleet-operator/control`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${session.access_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    assert.equal((await fleetControl("pause")).status, 200, "a federated Administrator can stop the fleet");
+    assert.equal((await fleetControl("resume")).status, 403, "starting work again needs a password");
+    app.db.sqlite.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(me.sub);
+    assert.equal((await fleetControl("resume")).status, 401);
     const again = await fetch(`${base}/api/v1/auth/federation/handoff`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
     assert.equal(again.status, 400, "a hand-off code works once");
 

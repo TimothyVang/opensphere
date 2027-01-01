@@ -20,6 +20,7 @@ export interface EsxiHostManageViewProps {
   isAdmin: boolean;
   onRefresh: () => void;
   notify: (msg: string) => void;
+  onEnroll?: () => void;
 }
 
 interface EsxiHostNode {
@@ -75,6 +76,7 @@ export function EsxiHostManageView({
   isAdmin,
   onRefresh,
   notify,
+  onEnroll,
 }: EsxiHostManageViewProps) {
   const esxiHosts = useMemo(
     () => hosts.filter((h) => String(h.driver) === "esxi-bridge"),
@@ -457,6 +459,11 @@ export function EsxiHostManageView({
           host to manage physical HostSystem maintenance mode, power state, daemons, and firewall
           rulesets.
         </div>
+        {onEnroll && (
+          <div>
+            <button type="button" className="btn" onClick={onEnroll}>Enroll host</button>
+          </div>
+        )}
       </div>
     );
   }
@@ -769,7 +776,7 @@ export function EsxiHostManageView({
             {loading ? "Loading ESXi daemons..." : "No HostServiceSystem daemons reported."}
           </div>
         ) : (
-          <table className="table">
+          <table className="table stack">
             <thead>
               <tr>
                 <th>Daemon Key</th>
@@ -783,13 +790,13 @@ export function EsxiHostManageView({
               {filteredServices.map((svc) => (
                 <tr key={svc.key}>
                   <td className="mono">{svc.key}</td>
-                  <td>{svc.label}</td>
-                  <td>
+                  <td data-label="Label">{svc.label}</td>
+                  <td data-label="Status">
                     <span className={`badge ${svc.running ? "ok" : "neutral"}`}>
                       {svc.running ? "Running" : "Stopped"}
                     </span>
                   </td>
-                  <td>
+                  <td data-label="Startup Policy">
                     <select
                       className="select"
                       aria-label={`Startup policy for ${svc.key}`}
@@ -867,7 +874,7 @@ export function EsxiHostManageView({
             {loading ? "Loading ESXi firewall rulesets..." : "No HostFirewallSystem rulesets reported."}
           </div>
         ) : (
-          <table className="table">
+          <table className="table stack">
             <thead>
               <tr>
                 <th>Ruleset</th>
@@ -894,16 +901,16 @@ export function EsxiHostManageView({
                 return (
                   <tr key={rs.key}>
                     <td className="mono">{rs.key}</td>
-                    <td>{rs.label}</td>
-                    <td className="mono" style={{ fontSize: 12 }}>
+                    <td data-label="Label">{rs.label}</td>
+                    <td data-label="Ports &amp; Direction" className="mono" style={{ fontSize: 12 }}>
                       {portsText}
                     </td>
-                    <td>
+                    <td data-label="Status">
                       <span className={`badge ${rs.enabled ? "ok" : "neutral"}`}>
                         {rs.enabled ? "Enabled" : "Disabled"}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Allowed IPs">
                       {!isEditing ? (
                         rs.allowed_all ? (
                           <span className="badge neutral">All IPs</span>
@@ -1027,7 +1034,7 @@ export function EsxiHostManageView({
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <h3 style={{ margin: 0 }}>Lockdown Mode &amp; Host TLS Certificate</h3>
         <div className="row">
-          <select className="input" value={lockdownMode} onChange={(event) => setLockdownMode(event.target.value)}>
+          <select aria-label="Lockdown mode" className="input" value={lockdownMode} onChange={(event) => setLockdownMode(event.target.value)}>
             <option value="lockdownDisabled">Disabled</option>
             <option value="lockdownNormal">Normal</option>
             <option value="lockdownStrict">Strict</option>
@@ -1054,13 +1061,13 @@ export function EsxiHostManageView({
         <h3 style={{ margin: 0 }}>vSphere Lifecycle Manager (vLCM) &amp; Host Profiles</h3>
         <pre style={{ whiteSpace: "pre-wrap", color: "var(--fg-muted)" }}>{JSON.stringify(config.lifecycle ?? {}, null, 2)}</pre>
         <div className="row">
-          <select className="input" value={lifecycleAction} onChange={(event) => setLifecycleAction(event.target.value)}>
+          <select aria-label="Lifecycle action" className="input" value={lifecycleAction} onChange={(event) => setLifecycleAction(event.target.value)}>
             <option value="vlcm_scan">vLCM compliance scan</option>
             <option value="profile_check">Host profile compliance check</option>
             <option value="profile_apply">Apply host profile</option>
           </select>
-          <input className="input" placeholder="Cluster ID (vLCM)" value={clusterId} onChange={(event) => setClusterId(event.target.value)} />
-          <input className="input" placeholder="Host profile MoRef" value={profileRef} onChange={(event) => setProfileRef(event.target.value)} />
+          <input aria-label="Cluster ID" className="input" placeholder="Cluster ID (vLCM)" value={clusterId} onChange={(event) => setClusterId(event.target.value)} />
+          <input aria-label="Host profile" className="input" placeholder="Host profile MoRef" value={profileRef} onChange={(event) => setProfileRef(event.target.value)} />
           {isAdmin && <button className="btn primary" disabled={busyKey !== null} onClick={() => void submitConfig("lifecycle", "POST", { action: lifecycleAction, ...(clusterId ? { cluster_id: clusterId } : {}), ...(profileRef ? { profile_ref: profileRef } : {}) })}>Run action</button>}
         </div>
       </div>

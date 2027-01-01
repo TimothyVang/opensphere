@@ -1,10 +1,11 @@
-import React, { Suspense, lazy, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Archive,
   ArrowRightLeft,
   Bell,
   Bot,
+  Crosshair,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -59,6 +60,7 @@ import {
 import "./styles/assistant.css";
 
 const loadConsolePanel = () => import("./components/ConsolePanel");
+const loadMissionControl = () => import("./components/MissionControl");
 const loadEditSettings = () => import("./components/EditSettingsPanel");
 const loadAiAssistantPanel = () => import("./components/AiAssistantPanel");
 const loadBrowserSetupCard = () => import("./components/BrowserSetupCard");
@@ -79,6 +81,7 @@ const loadHostHealthLogs = () => import("./components/HostHealthLogsPanel");
 const loadWorkflowsView = () => import("./components/workflows");
 
 const ConsolePanel = lazy(() => loadConsolePanel().then((m) => ({ default: m.ConsolePanel })));
+const MissionControl = lazy(() => loadMissionControl().then((m) => ({ default: m.MissionControl })));
 const EditSettingsPanel = lazy(() => loadEditSettings().then((m) => ({ default: m.EditSettingsPanel })));
 const RegisterVmxModal = lazy(() => loadEditSettings().then((m) => ({ default: m.RegisterVmxModal })));
 const AiAssistantPanel = lazy(() => loadAiAssistantPanel().then((m) => ({ default: m.AiAssistantPanel })));
@@ -104,6 +107,7 @@ const GuestExecQuickRun = lazy(() => import("./components/workflows/guest-exec")
 
 const VALID_TABS: Record<string, Tab> = {
   fleet: "fleet",
+  "mission-control": "mission-control",
   console: "console",
   storage: "storage",
   monitoring: "monitoring",
@@ -118,6 +122,9 @@ const VALID_TABS: Record<string, Tab> = {
 
 function preloadTabChunk(t: Tab): void {
   switch (t) {
+    case "mission-control":
+      void loadMissionControl();
+      break;
     case "console":
       void loadConsolePanel();
       break;
@@ -154,7 +161,12 @@ function preloadTabChunk(t: Tab): void {
       break;
   }
 }
-type Tab = "fleet" | "console" | "storage" | "monitoring" | "drs-sdn" | "host-services" | "ai-mcp" | "content" | "sso" | "services" | "workflows";
+type Tab = "fleet" | "mission-control" | "console" | "storage" | "monitoring" | "drs-sdn" | "host-services" | "ai-mcp" | "content" | "sso" | "services" | "workflows";
+
+/** Views with their own button in the phone tab bar; every other view lives under More. */
+const MOBILE_TABS: ReadonlySet<Tab> = new Set<Tab>(["fleet", "mission-control", "console", "monitoring"]);
+/** Views that act on the VM picked in the sidebar. */
+const PICKS_VM: ReadonlySet<Tab> = new Set<Tab>(["fleet", "console"]);
 
 interface Inventory {
   summary: Record<string, number>;
@@ -165,6 +177,7 @@ interface Inventory {
   networks: Array<Record<string, unknown>>;
   vms: Array<Record<string, unknown>>;
   content_items: Array<Record<string, unknown>>;
+  sample_exercise?: { vm_id: string; baseline: string };
 }
 
 async function submitEsxiMigration(
@@ -194,6 +207,7 @@ export function App() {
     const raw = sessionStorage.getItem("opensphere_user");
     return raw ? JSON.parse(raw) : null;
   });
+  const canUseMissionControl = user?.role === "Administrator" || user?.role === "Operator";
   const [themeSeed, setThemeSeed] = useState<ThreeSeedTheme>(loadThreeSeedTheme);
   const theme: "dark" | "light" = themeSeed.surface === "daylight" ? "light" : "dark";
   const setTheme = useCallback((next: "dark" | "light") => {
@@ -213,12 +227,14 @@ export function App() {
   const [chordPending, setChordPending] = useState(false);
   const chordTimerRef = useRef<number | null>(null);
   const bodyGridRef = useRef<HTMLDivElement | null>(null);
+  const mainPaneRef = useRef<HTMLElement | null>(null);
   const [tab, setTabState] = useState<Tab>(() => {
     const p = new URLSearchParams(window.location.search).get("tab") ?? "";
     return VALID_TABS[p] ?? "fleet";
   });
   const setTab = useCallback((next: Tab) => {
     preloadTabChunk(next);
+    setMobileFleetPane("detail");
     startTransition(() => setTabState(next));
   }, []);
   const [vmFilter, setVmFilter] = useState("");
@@ -249,8 +265,8 @@ export function App() {
   const [sidebarNetsOpen, setSidebarNetsOpen] = useState(false);
   // Host Enrollment Drawer State
   const [enrollOpen, setEnrollOpen] = useState(false);
-  const [hostName, setHostName] = useState("kvm-node-03.lab.local");
-  const [hostAddress, setHostAddress] = useState("10.20.1.33");
+  const [hostName, setHostName] = useState("");
+  const [hostAddress, setHostAddress] = useState("");
   const [hostDriver, setHostDriver] = useState<"simulator" | "hostd" | "kvm-ssh" | "hyperv" | "esxi-bridge" | "proxmox">("hostd");
   const [hostClusterId, setHostClusterId] = useState("cls-prod");
   const [hostCores, setHostCores] = useState("32");
@@ -265,7 +281,7 @@ export function App() {
   const [migResult, setMigResult] = useState<Record<string, unknown> | null>(null);
   const [migBusy, setMigBusy] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyThreeSeedTheme(themeSeed);
   }, [themeSeed]);
 
@@ -308,6 +324,7 @@ export function App() {
   useEffect(() => {
     const CHORD_TABS: Record<string, Tab> = {
       f: "fleet",
+      ...(canUseMissionControl ? { m: "mission-control" as const } : {}),
       c: "console",
       s: "storage",
       e: "monitoring",
@@ -387,7 +404,7 @@ export function App() {
       clearChord();
       window.removeEventListener("keydown", onKey);
     };
-  }, [closeCmdPalette, chordPending, setTab]);
+  }, [canUseMissionControl, closeCmdPalette, chordPending, setTab]);
 
   const headers = useMemo(
     () => (token ? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } : undefined),
@@ -556,6 +573,15 @@ export function App() {
     notify(`Downloaded ${vmName}.ova (${buf.byteLength} bytes USTAR tar)`);
   }
 
+  function openEnroll(driver: typeof hostDriver, clusterId?: string) {
+    setHostDriver(driver);
+    const wanted = clusterId || hostClusterId;
+    setHostClusterId(String((inv?.clusters.find((c) => c.id === wanted) ?? inv?.clusters[0])?.id ?? ""));
+    setHostName("");
+    setHostAddress("");
+    setEnrollOpen(true);
+  }
+
   async function submitHostEnroll(e: React.FormEvent) {
     e.preventDefault();
     const res = await apiPost("/api/v1/hosts", {
@@ -599,6 +625,8 @@ export function App() {
     (selectedVmId ? vmById.get(selectedVmId) : undefined) ||
     (inv?.vms || []).find((v) => v.group === "Protected infrastructure" || v.group === "Management portal") ||
     inv?.vms[0];
+  const sampleExercise = inv?.sample_exercise;
+  const practiceVm = sampleExercise && vmById.get(sampleExercise.vm_id);
   const selectedHost = selectedVm ? hostById.get(String(selectedVm.host_id)) : undefined;
   const selectedHostDriver = selectedHost?.driver;
   const canExportDisks = selectedHostDriver === undefined || selectedHostDriver === "simulator" || selectedHostDriver === "esxi-bridge";
@@ -655,6 +683,7 @@ export function App() {
   const cmdItems = useMemo(() => {
     const navItems: Array<{ key: string; label: string; meta: string; run: () => void }> = [
       { key: "tab:fleet", label: "Go to Fleet Inventory", meta: "Tab", run: () => setTab("fleet") },
+      ...(canUseMissionControl ? [{ key: "tab:mission-control", label: "Go to Mission Control", meta: "Tab", run: () => setTab("mission-control") }] : []),
       { key: "tab:console", label: "Go to Live RFB Console", meta: "Tab", run: () => setTab("console") },
       { key: "tab:storage", label: "Go to Storage & Networks", meta: "Tab", run: () => setTab("storage") },
       { key: "tab:monitoring", label: "Go to Events & Performance", meta: "Tab", run: () => setTab("monitoring") },
@@ -683,7 +712,7 @@ export function App() {
         },
       }));
     return [...matchedVms, ...filteredNav].slice(0, 9);
-  }, [inv?.vms, deferredCmdQuery, setTab]);
+  }, [inv?.vms, canUseMissionControl, deferredCmdQuery, setTab]);
   if (!token || !user) {
     return (
       <LoginView
@@ -755,13 +784,18 @@ export function App() {
           />
           <nav className="nav-tabs" aria-label="Workspace sections">
             <button className={`nav-tab ${tab === "fleet" ? "active" : ""}`} data-tooltip="Fleet inventory" data-shortcut="G F" onClick={() => setTab("fleet")}><Server size={14} aria-hidden="true" /> Fleet</button>
+            {canUseMissionControl && (
+              <button type="button" className={tab === "mission-control" ? "nav-tab active" : "nav-tab"} aria-current={tab === "mission-control" ? "page" : undefined} data-tooltip="Fleet Operator Mission Control" data-shortcut="G M" onPointerEnter={() => preloadTabChunk("mission-control")} onFocus={() => preloadTabChunk("mission-control")} onClick={() => setTab("mission-control")}>
+                <Crosshair size={14} aria-hidden="true" /> Mission Control
+              </button>
+            )}
             <button
               className={`nav-tab ${tab === "console" ? "active" : ""}`}
               data-tooltip="Live RFB 3.8 guest console"
               data-shortcut="G C"
               onPointerEnter={() => {
                 preloadTabChunk("console");
-                if (selectedVm && selectedVm.power_state === "poweredOn" && token) prewarmConsole(String(selectedVm.id), token);
+                if (tab !== "mission-control" && selectedVm?.power_state === "poweredOn" && token) prewarmConsole(String(selectedVm.id), token);
               }}
               onFocus={() => preloadTabChunk("console")}
               onClick={() => setTab("console")}
@@ -772,7 +806,7 @@ export function App() {
             <button className={`nav-tab ${tab === "monitoring" ? "active" : ""}`} data-tooltip="Events, alarms & performance" data-shortcut="G E" onPointerEnter={() => preloadTabChunk("monitoring")} onFocus={() => preloadTabChunk("monitoring")} onClick={() => setTab("monitoring")}><Bell size={14} aria-hidden="true" /> Events &amp; Perf</button>
             <button className={`nav-tab ${tab === "drs-sdn" ? "active" : ""}`} data-tooltip="OpenDRS, HA & OpenSDN DFW" data-shortcut="G D" onPointerEnter={() => preloadTabChunk("drs-sdn")} onFocus={() => preloadTabChunk("drs-sdn")} onClick={() => setTab("drs-sdn")}><Cpu size={14} aria-hidden="true" /> DRS / HA / SDN</button>
             <button className={`nav-tab ${tab === "host-services" ? "active" : ""}`} data-tooltip="ESXi & bare-metal hostd services" data-shortcut="G H" onPointerEnter={() => preloadTabChunk("host-services")} onFocus={() => preloadTabChunk("host-services")} onClick={() => setTab("host-services")}><HardDrive size={14} aria-hidden="true" /> Host Services</button>
-            <button className={`nav-tab ${tab === "ai-mcp" ? "active" : ""}`} data-tooltip="AI providers, MCP 2.0 & A2A" data-shortcut="G A" onPointerEnter={() => preloadTabChunk("ai-mcp")} onFocus={() => preloadTabChunk("ai-mcp")} onClick={() => setTab("ai-mcp")}><Bot size={14} aria-hidden="true" /> AI &amp; MCP</button>
+            <button className={`nav-tab ${tab === "ai-mcp" ? "active" : ""}`} data-tooltip="AI providers, MCP & A2A" data-shortcut="G A" onPointerEnter={() => preloadTabChunk("ai-mcp")} onFocus={() => preloadTabChunk("ai-mcp")} onClick={() => setTab("ai-mcp")}><Bot size={14} aria-hidden="true" /> AI &amp; MCP</button>
             <div className="action-menu-wrap">
               <button
                 type="button"
@@ -860,17 +894,17 @@ export function App() {
 
       {cmdOpen && (
         <div
-          style={{ position: "fixed", inset: 0, background: "oklch(10% 0.01 228 / 0.65)", display: "grid", placeItems: "start center", paddingTop: 90, zIndex: 50 }}
+          style={{ position: "fixed", inset: 0, background: "oklch(10% 0.01 228 / 0.65)", display: "grid", placeItems: "start center", padding: "90px 12px 12px", zIndex: 50 }}
           onClick={closeCmdPalette}
         >
           <div
             role="dialog"
             aria-label="Command palette"
             className="card"
-            style={{ width: 500, display: "flex", flexDirection: "column", gap: 6 }}
+            style={{ width: "min(500px, 100%)", display: "flex", flexDirection: "column", gap: 6 }}
             onClick={(e) => e.stopPropagation()}
           >
-            <input
+            <input aria-label="Search VMs, groups, IPs or tabs"
               autoFocus
               className="input"
               placeholder="Search VMs, groups, IPs, or jump to tabs (↑/↓/Enter)…"
@@ -921,17 +955,17 @@ export function App() {
 
       {enrollOpen && (
         <div
-          style={{ position: "fixed", inset: 0, background: "oklch(10% 0.01 228 / 0.65)", display: "grid", placeItems: "center", zIndex: 55 }}
+          style={{ position: "fixed", inset: 0, background: "oklch(10% 0.01 228 / 0.65)", display: "grid", placeItems: "center", padding: 12, zIndex: 55 }}
           onClick={() => setEnrollOpen(false)}
         >
-          <form className="card" style={{ width: 460, display: "flex", flexDirection: "column", gap: 12 }} onClick={(e) => e.stopPropagation()} onSubmit={submitHostEnroll}>
+          <form className="card" style={{ width: "min(460px, 100%)", maxHeight: "100%", overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }} onClick={(e) => e.stopPropagation()} onSubmit={submitHostEnroll}>
             <div className="between">
               <div className="row"><Server size={16} /> <strong>Enroll Hypervisor Host</strong></div>
-              <button type="button" className="btn" style={{ padding: 4 }} onClick={() => setEnrollOpen(false)}><X size={14} /></button>
+              <button type="button" className="btn" aria-label="Close" style={{ padding: 4 }} onClick={() => setEnrollOpen(false)}><X size={14} /></button>
             </div>
             <div className="field">
-              <label>Driver Backend</label>
-              <select className="select" value={hostDriver} onChange={(e) => setHostDriver(e.target.value as typeof hostDriver)}>
+              <label htmlFor="app-driver-backend">Driver Backend</label>
+              <select id="app-driver-backend" className="select" value={hostDriver} onChange={(e) => setHostDriver(e.target.value as typeof hostDriver)}>
                 <option value="hostd">OpenSphere Bare-Metal Host (opensphere-hostd /dev/kvm)</option>
                 <option value="esxi-bridge">VMware vCenter / ESXi (vSphere API)</option>
                 <option value="kvm-ssh">KVM / Libvirt (virsh + qemu-img over SSH)</option>
@@ -939,29 +973,29 @@ export function App() {
               </select>
             </div>
             <div className="field">
-              <label>Cluster</label>
-              <select className="select" value={hostClusterId} onChange={(e) => setHostClusterId(e.target.value)}>
+              <label htmlFor="app-cluster">Cluster</label>
+              <select id="app-cluster" className="select" value={hostClusterId} onChange={(e) => setHostClusterId(e.target.value)}>
                 {(inv?.clusters || []).map((c) => (
                   <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>
                 ))}
               </select>
             </div>
             <div className="field">
-              <label>Hostname</label>
-              <input className="input mono" value={hostName} onChange={(e) => setHostName(e.target.value)} required />
+              <label htmlFor="app-hostname">Hostname</label>
+              <input id="app-hostname" className="input mono" value={hostName} onChange={(e) => setHostName(e.target.value)} placeholder={hostDriver === "esxi-bridge" ? "vcenter.example.com" : "node-01.example.com"} required />
             </div>
             <div className="field">
-              <label>Management Address / Libvirt URI</label>
-              <input className="input mono" value={hostAddress} onChange={(e) => setHostAddress(e.target.value)} required />
+              <label htmlFor="app-management-address-libvirt-uri">{hostDriver === "kvm-ssh" ? "Management Address / Libvirt URI" : "Management Address"}</label>
+              <input id="app-management-address-libvirt-uri" className="input mono" value={hostAddress} onChange={(e) => setHostAddress(e.target.value)} required />
             </div>
             <div className="row">
               <div className="field" style={{ flex: 1 }}>
-                <label>CPU Cores</label>
-                <input className="input mono" type="number" min={1} value={hostCores} onChange={(e) => setHostCores(e.target.value)} />
+                <label htmlFor="app-cpu-cores">CPU Cores</label>
+                <input id="app-cpu-cores" className="input mono" type="number" min={1} value={hostCores} onChange={(e) => setHostCores(e.target.value)} />
               </div>
               <div className="field" style={{ flex: 1 }}>
-                <label>Memory (GiB)</label>
-                <input className="input mono" type="number" min={4} value={hostMemGb} onChange={(e) => setHostMemGb(e.target.value)} />
+                <label htmlFor="app-memory">Memory (GiB)</label>
+                <input id="app-memory" className="input mono" type="number" min={4} value={hostMemGb} onChange={(e) => setHostMemGb(e.target.value)} />
               </div>
             </div>
             <div className="row" style={{ justifyContent: "flex-end", marginTop: 4 }}>
@@ -974,33 +1008,33 @@ export function App() {
 
       {esxiMigOpen && (
         <div
-          style={{ position: "fixed", inset: 0, background: "oklch(10% 0.01 228 / 0.65)", display: "grid", placeItems: "center", zIndex: 55 }}
+          style={{ position: "fixed", inset: 0, background: "oklch(10% 0.01 228 / 0.65)", display: "grid", placeItems: "center", padding: 12, zIndex: 55 }}
           onClick={() => setEsxiMigOpen(false)}
         >
-          <form className="card" style={{ width: 540, display: "flex", flexDirection: "column", gap: 12 }} onClick={(e) => e.stopPropagation()} onSubmit={runEsxiMigration}>
+          <form className="card" style={{ width: "min(540px, 100%)", maxHeight: "100%", overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }} onClick={(e) => e.stopPropagation()} onSubmit={runEsxiMigration}>
             <div className="between">
               <div className="row"><ArrowRightLeft size={16} /> <strong>Migrate Workload from ESXi -&gt; KVM</strong></div>
-              <button type="button" className="btn" style={{ padding: 4 }} onClick={() => setEsxiMigOpen(false)}><X size={14} /></button>
+              <button type="button" className="btn" aria-label="Close" style={{ padding: 4 }} onClick={() => setEsxiMigOpen(false)}><X size={14} /></button>
             </div>
             <div className="field">
-              <label>Source ESXi Host (esxi-bridge)</label>
-              <select className="select mono" value={esxiSourceHostId} onChange={(e) => setEsxiSourceHostId(e.target.value)}>
+              <label htmlFor="app-source-esxi-host">Source ESXi Host (esxi-bridge)</label>
+              <select id="app-source-esxi-host" className="select mono" value={esxiSourceHostId} onChange={(e) => setEsxiSourceHostId(e.target.value)}>
                 {(inv?.hosts || []).map((h) => (
                   <option key={String(h.id)} value={String(h.id)}>{String(h.name)} ({String(h.driver)})</option>
                 ))}
               </select>
             </div>
             <div className="field">
-              <label>Target KVM / Libvirt Host</label>
-              <select className="select mono" value={kvmTargetHostId} onChange={(e) => setKvmTargetHostId(e.target.value)}>
+              <label htmlFor="app-target-kvm-libvirt-host">Target KVM / Libvirt Host</label>
+              <select id="app-target-kvm-libvirt-host" className="select mono" value={kvmTargetHostId} onChange={(e) => setKvmTargetHostId(e.target.value)}>
                 {(inv?.hosts || []).map((h) => (
                   <option key={String(h.id)} value={String(h.id)}>{String(h.name)} ({String(h.driver)})</option>
                 ))}
               </select>
             </div>
             <div className="field">
-              <label>VM Name to Convert (virt-v2v / qemu-img -&gt; qcow2)</label>
-              <input className="input mono" value={migVmName} onChange={(e) => setMigVmName(e.target.value)} required />
+              <label htmlFor="app-vm-name-to-convert">VM Name to Convert (virt-v2v / qemu-img -&gt; qcow2)</label>
+              <input id="app-vm-name-to-convert" className="input mono" value={migVmName} onChange={(e) => setMigVmName(e.target.value)} required />
             </div>
             <label className="row" style={{ fontSize: 12.5, cursor: "pointer" }}>
               <input type="checkbox" checked={migDryRun} onChange={(e) => setMigDryRun(e.target.checked)} />
@@ -1081,10 +1115,10 @@ export function App() {
 
       <div
         ref={bodyGridRef}
-        className={`body-grid ${assistOpen ? "with-assist" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+        className={`body-grid ${assistOpen ? "with-assist" : ""} ${sidebarCollapsed || tab === "mission-control" ? "sidebar-collapsed" : ""}`}
       >
-        {tab === "fleet" && (
-          <div className="mobile-master-bar" role="tablist" aria-label="Fleet mobile view">
+        {PICKS_VM.has(tab) && (
+          <div className="mobile-master-bar" role="tablist" aria-label="Mobile view">
             <button
               type="button"
               role="tab"
@@ -1092,22 +1126,25 @@ export function App() {
               className={`btn ${mobileFleetPane === "detail" ? "primary" : ""}`}
               onClick={() => setMobileFleetPane("detail")}
             >
-              Selected VM
+              {tab === "fleet" ? "Selected VM" : "Console"}
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={mobileFleetPane === "list"}
               className={`btn ${mobileFleetPane === "list" ? "primary" : ""}`}
-              onClick={() => setMobileFleetPane("list")}
+              onClick={() => {
+                setSidebarCollapsed(false);
+                setMobileFleetPane("list");
+              }}
             >
               All VMs ({inv?.summary?.vms_total ?? 0})
             </button>
           </div>
         )}
-        {!sidebarCollapsed && (
+        {!sidebarCollapsed && tab !== "mission-control" && (
         <>
-        <aside className={`sidebar ${tab === "fleet" && mobileFleetPane === "detail" ? "mobile-pane-hidden" : ""}`}>
+        <aside className={`sidebar ${!PICKS_VM.has(tab) || mobileFleetPane === "detail" ? "mobile-pane-hidden" : ""}`}>
           <VmTree
             clusters={(inv?.clusters as Array<Record<string, unknown>>) || []}
             hosts={(inv?.hosts as Array<Record<string, unknown>>) || []}
@@ -1130,7 +1167,7 @@ export function App() {
                   type="button"
                   className="btn"
                   style={{ padding: "2px 7px", fontSize: 11 }}
-                  onClick={() => setEnrollOpen(true)}
+                  onClick={() => openEnroll("hostd")}
                   title="Enroll Hypervisor Host"
                 >
                   <Plus size={11} /> Enroll
@@ -1181,7 +1218,7 @@ export function App() {
                 >
                   <Database size={13} style={{ color: "var(--fg-muted)", flexShrink: 0 }} />
                   <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{String(d.name)}</span>
-                  <span className="mono" style={{ fontSize: 11, color: "var(--fg-muted)" }}>{freeText}</span>
+                  <span className="mono" style={{ fontSize: 11, color: "var(--fg-muted)" }}>{freeText} free</span>
                 </button>
               );
             })}
@@ -1262,8 +1299,8 @@ export function App() {
         </>
         )}
 
-        <main className={`main-pane ${tab === "fleet" && mobileFleetPane === "list" ? "mobile-pane-hidden" : ""}`}>
-          {tab !== "fleet" && (
+        <main ref={mainPaneRef} className={`main-pane ${PICKS_VM.has(tab) && mobileFleetPane === "list" ? "mobile-pane-hidden" : ""}`}>
+          {tab !== "fleet" && tab !== "mission-control" && (
             <h1 className="os-page-h1">
               {tab === "console"
                 ? `Live Console · ${String(selectedVm?.name ?? "Select a VM")}`
@@ -1276,7 +1313,7 @@ export function App() {
                       : tab === "host-services"
                         ? "Hypervisor Host Services"
                         : tab === "ai-mcp"
-                          ? "AI Providers, MCP 2.0 & A2A"
+                          ? "AI Providers, MCP & A2A"
                           : tab === "content"
                             ? "Templates & Content Library"
                             : tab === "sso"
@@ -1288,6 +1325,32 @@ export function App() {
           )}
           {tab === "fleet" && inv && (
             <>
+              {sampleExercise && (
+                <section className="card" aria-labelledby="sample-exercise-title">
+                  <div className="between" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <h2 id="sample-exercise-title" style={{ margin: 0, fontSize: 16 }}>Practice a snapshot rollback</h2>
+                    <span className="badge neutral">Simulator only</span>
+                  </div>
+                  {!practiceVm ? (
+                    <p>The practice VM was removed. Restart <code>npm run demo</code> to reset the sample Fleet.</p>
+                  ) : selectedVm?.id !== practiceVm.id ? (
+                    <button type="button" className="btn" style={{ marginTop: 10, minHeight: 44 }} onClick={() => {
+                      setSelectedVmId(String(practiceVm.id));
+                      setEditOpen(false);
+                      setMobileFleetPane("detail");
+                    }}>
+                      Open {String(practiceVm.name)}
+                    </button>
+                  ) : (
+                    <ol style={{ margin: "8px 0", paddingInlineStart: 24 }}>
+                      <li>With the VM <strong>Running</strong>, enter a name and click <strong>Take Snapshot</strong>. The new snapshot becomes <strong>Current</strong>.</li>
+                      <li>Click <strong>Shut Down</strong>. Wait for the VM to show <strong>poweredOff</strong>.</li>
+                      <li>Click <strong>Revert</strong> next to <strong>{sampleExercise.baseline}</strong> and confirm. The VM returns to <strong>Running</strong>, the baseline becomes <strong>Current</strong>, and the new snapshot stays in the tree.</li>
+                    </ol>
+                  )}
+                  <p style={{ margin: "8px 0 0", color: "var(--fg-secondary)" }}>The demo does not boot a guest OS or contact a hypervisor. Restart it to reset the sample Fleet.</p>
+                </section>
+              )}
               <div className="kpi-strip">
                 <div className="kpi-cell">
                   <div className="kpi-label">Active workloads</div>
@@ -1521,7 +1584,7 @@ export function App() {
                 </div>
                 {quickProvisionOpen && (
                 <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <input
+                  <input aria-label="New VM name"
                     className="input"
                     style={{ flex: "1.3 1 150px", minWidth: 130 }}
                     placeholder="vm-name (e.g. web-edge-02)"
@@ -1599,6 +1662,26 @@ export function App() {
           )}
 
           <Suspense fallback={<div className="card os-gen-muted">Loading view…</div>}>
+          {tab === "mission-control" && (canUseMissionControl ? (
+            <MissionControl
+              key={token}
+              token={token}
+              vms={inv?.vms}
+              hosts={hostById}
+              isAdmin={user.role === "Administrator"}
+              onConsole={(id) => {
+                mainPaneRef.current?.scrollTo(0, 0);
+                setSelectedVmId(id);
+                setTab("console");
+              }}
+              onAskAi={(text) => setAssistantAsk({ id: Date.now(), text })}
+            />
+          ) : (
+            <>
+              <h1 className="os-page-h1">Mission Control</h1>
+              <p className="card">Mission Control requires the Operator or Administrator role.</p>
+            </>
+          ))}
           {tab === "console" && selectedVm && (
             <ConsolePanel
               vm={{
@@ -1639,6 +1722,7 @@ export function App() {
                 vms={inv.vms}
                 selectedVmId={selectedVm ? String(selectedVm.id) : undefined}
                 notify={notify}
+                onEnroll={user.role === "Administrator" ? () => openEnroll("esxi-bridge") : undefined}
               />
               <ScheduledTasksView token={token} hosts={inv.hosts} vms={inv.vms} onRefresh={refreshAll} notify={notify} />
             </div>
@@ -1661,8 +1745,15 @@ export function App() {
                 isAdmin={user.role === "Administrator"}
                 onRefresh={refreshAll}
                 notify={notify}
+                onEnroll={user.role === "Administrator" ? () => openEnroll("esxi-bridge") : undefined}
               />
-              <HostServicesView token={token} clusters={inv.clusters} hosts={inv.hosts} vms={inv.vms} />
+              <HostServicesView
+                token={token}
+                clusters={inv.clusters}
+                hosts={inv.hosts}
+                vms={inv.vms}
+                onEnroll={user.role === "Administrator" ? (clusterId) => openEnroll("hostd", clusterId) : undefined}
+              />
             </div>
           )}
 
@@ -1727,19 +1818,21 @@ export function App() {
               <div className="between" style={{ marginBottom: 12 }}>
                 <strong>Internal Service Supervisor (OpenSphere vMon)</strong>
                 <span className={`badge ${services.every((s) => s.status === "RUNNING") ? "ok" : "warn"}`}>
-                  {services.filter((s) => s.status === "RUNNING").length} / {services.length} Healthy
+                  {services.filter((s) => s.status === "RUNNING").length} / {services.length} healthy
+                  {services.some((s) => s.status !== "RUNNING") &&
+                    ` · check ${services.filter((s) => s.status !== "RUNNING").map((s) => String(s.name)).join(", ")}`}
                 </span>
               </div>
-              <table className="table">
+              <table className="table stack">
                 <thead><tr><th>Service</th><th>Status</th><th>Check result</th><th>Replaces (Legacy)</th><th>Depends On</th><th></th></tr></thead>
                 <tbody>
-                  {services.map((s) => (
+                  {[...services].sort((a, b) => Number(a.status === "RUNNING") - Number(b.status === "RUNNING")).map((s) => (
                     <tr key={String(s.name)}>
                       <td><strong className="mono">{String(s.name)}</strong><div style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>{String(s.description)}</div></td>
-                      <td><span className={`badge ${s.status === "RUNNING" ? "ok" : s.status === "DEGRADED" ? "warn" : "err"}`}>{String(s.status)}</span></td>
-                      <td style={{ fontSize: 12 }}>{String(s.detail ?? "")}</td>
-                      <td className="mono" style={{ fontSize: 12 }}>{String(s.legacy_replaces)}</td>
-                      <td className="mono" style={{ fontSize: 11.5 }}>{(s.depends_on as string[]).join(", ") || "—"}</td>
+                      <td data-label="Status"><span className={`badge ${s.status === "RUNNING" ? "ok" : s.status === "DEGRADED" ? "warn" : "err"}`}>{String(s.status)}</span></td>
+                      <td data-label="Check result" style={{ fontSize: 12 }}>{String(s.detail ?? "")}</td>
+                      <td data-label="Replaces (Legacy)" className="mono" style={{ fontSize: 12 }}>{String(s.legacy_replaces)}</td>
+                      <td data-label="Depends On" className="mono" style={{ fontSize: 11.5 }}>{(s.depends_on as string[]).join(", ") || "—"}</td>
                       <td>
                         <button
                           className="btn"
@@ -1801,10 +1894,14 @@ export function App() {
       )}
 
       <footer className="drawer">
-        <button type="button" className="between" style={{ width: "100%", background: "none", border: 0, padding: 0, color: "inherit", cursor: "pointer" }} onClick={() => setShowTasks(!showTasks)}>
-          <strong style={{ fontSize: 12 }}>Recent Tasks ({tasks.length})</strong>
-          <span style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>{showTasks ? "Collapse" : "Expand"}</span>
-        </button>
+        {tasks.length === 0 ? (
+          <div style={{ minHeight: 24, display: "flex", alignItems: "center", fontSize: 12, color: "var(--fg-muted)" }}>No recent tasks</div>
+        ) : (
+          <button type="button" className="between" aria-expanded={showTasks} style={{ width: "100%", minHeight: 24, background: "none", border: 0, padding: 0, color: "inherit", cursor: "pointer" }} onClick={() => setShowTasks(!showTasks)}>
+            <strong style={{ fontSize: 12 }}>Recent Tasks ({tasks.length})</strong>
+            <span style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>{showTasks ? "Collapse" : "Expand"}</span>
+          </button>
+        )}
         {showTasks && tasks.length > 0 && (
           <div style={{ maxHeight: 110, overflowY: "auto", marginTop: 6 }}>
             <table className="table" style={{ fontSize: 12 }}>
@@ -1827,7 +1924,7 @@ export function App() {
         <div className="os-chord-pill" role="status" aria-live="polite">
           <kbd className="kbd-hint">G</kbd>
           <span>then</span>
-          <span className="mono" style={{ color: "var(--fg-secondary)" }}>F · C · S · E · D · H · A · L · K · V · W</span>
+          <span className="mono" style={{ color: "var(--fg-secondary)" }}>F{canUseMissionControl ? " · M" : ""} · C · S · E · D · H · A · L · K · V · W</span>
         </div>
       )}
       {mobileMoreOpen && (
@@ -1869,11 +1966,17 @@ export function App() {
           </div>
         </div>
       )}
-      <nav className="mobile-tabbar" aria-label="Mobile navigation">
+      <nav className={canUseMissionControl ? "mobile-tabbar with-mission-control" : "mobile-tabbar"} aria-label="Mobile navigation">
         <button type="button" className={`mobile-tab-btn ${tab === "fleet" && !assistOpen ? "active" : ""}`} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("fleet"); }}>
           <Server size={17} aria-hidden="true" />
           <span>Fleet</span>
         </button>
+        {canUseMissionControl && (
+          <button type="button" className={tab === "mission-control" && !assistOpen ? "mobile-tab-btn active" : "mobile-tab-btn"} aria-current={tab === "mission-control" && !assistOpen ? "page" : undefined} aria-label="Mission Control" onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("mission-control"); }}>
+            <Crosshair size={17} aria-hidden="true" />
+            <span>Mission</span>
+          </button>
+        )}
         <button type="button" className={`mobile-tab-btn ${tab === "console" && !assistOpen ? "active" : ""}`} onClick={() => { setAssistOpen(false); setMobileMoreOpen(false); setTab("console"); }}>
           <Terminal size={17} aria-hidden="true" />
           <span>Console</span>
@@ -1886,7 +1989,7 @@ export function App() {
           <Bot size={17} aria-hidden="true" />
           <span>Assistant</span>
         </button>
-        <button type="button" className={`mobile-tab-btn ${mobileMoreOpen ? "active" : ""}`} aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen((o) => !o)}>
+        <button type="button" className={`mobile-tab-btn ${mobileMoreOpen || (!assistOpen && !MOBILE_TABS.has(tab)) ? "active" : ""}`} aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen((o) => !o)}>
           <Menu size={17} aria-hidden="true" />
           <span>More</span>
         </button>

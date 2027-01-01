@@ -206,8 +206,8 @@ export function HygieneWorkflow({ token, isAdmin, hosts, onRefresh, notify }: Wo
         const items = findings.filter((f) => f.kind === g.kind);
         return (
           <div key={g.kind} style={{ marginTop: 12 }}>
-            <div className="row"><strong>{g.title}</strong><span className="badge">{items.length}</span></div>
-            {items.length === 0 ? <p className="os-gen-muted">{g.empty}</p> : (
+            <div className="row"><strong>{g.title}</strong><span className="badge">{items.length}</span>{items.length === 0 && <span className="os-gen-muted">{g.empty}</span>}</div>
+            {items.length > 0 && (
               <div style={{ overflowX: "auto" }}>
                 <table className="table">
                   <thead><tr><th scope="col">Severity</th><th scope="col">Object</th><th scope="col">Host</th><th scope="col" aria-label="Action" /></tr></thead>

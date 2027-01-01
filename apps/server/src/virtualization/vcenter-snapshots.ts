@@ -141,70 +141,6 @@ export function collectSnapshotSubtreeIds(items: SnapshotRecord[], rootSnapId: s
   return collected;
 }
 
-function rollbackFailedSnapshotCreate(
-  db: DatabaseSync,
-  vmId: string,
-  snapId: string,
-  previousCurrentId: string | null,
-): void {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.prepare("UPDATE snapshots SET parent_id = ? WHERE vm_id = ? AND parent_id = ?").run(
-      previousCurrentId,
-      vmId,
-      snapId,
-    );
-    db.prepare("DELETE FROM snapshots WHERE id = ? AND vm_id = ?").run(snapId, vmId);
-    const otherCurrent = db
-      .prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1 LIMIT 1")
-      .get(vmId) as { id: string } | undefined;
-    if (!otherCurrent && previousCurrentId) {
-      db.prepare("UPDATE snapshots SET is_current = 1 WHERE id = ? AND vm_id = ?").run(
-        previousCurrentId,
-        vmId,
-      );
-    }
-    db.exec("COMMIT");
-  } catch (err: unknown) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
-}
-
-function rollbackFailedSnapshotRevert(
-  db: DatabaseSync,
-  vmId: string,
-  revertedSnapId: string,
-  previousCurrentId: string | null,
-  previousVm: { power_state: string; vcpus: number; memory_mb: number },
-): void {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.prepare("UPDATE vms SET power_state = ?, vcpus = ?, memory_mb = ? WHERE id = ?").run(
-      previousVm.power_state,
-      previousVm.vcpus,
-      previousVm.memory_mb,
-      vmId,
-    );
-    const activeCurrent = db
-      .prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1 LIMIT 1")
-      .get(vmId) as { id: string } | undefined;
-    if (!activeCurrent || activeCurrent.id === revertedSnapId) {
-      db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
-      if (previousCurrentId) {
-        db.prepare("UPDATE snapshots SET is_current = 1 WHERE id = ? AND vm_id = ?").run(
-          previousCurrentId,
-          vmId,
-        );
-      }
-    }
-    db.exec("COMMIT");
-  } catch (err: unknown) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
-}
-
 function reinsertDeletedSnapshots(
   db: DatabaseSync,
   vmId: string,
@@ -492,46 +428,31 @@ export async function createVmSnapshotTreeItem(
   const quiesced = Boolean(input.quiesce);
   const vmName = String(vm.name);
 
-  const current = ctx.db
-    .prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1")
-    .get(vmId) as { id: string } | undefined;
-  const previousCurrentId = current?.id ?? null;
   const snapId = `snap-${crypto.randomUUID().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  const savedPowerState =
-    host.driver === "esxi-bridge" && !includeMemory && String(vm.power_state) === "poweredOn"
-      ? "poweredOff"
-      : String(vm.power_state);
-
-  ctx.db.exec("BEGIN IMMEDIATE");
-  try {
-    ctx.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
-    ctx.db
-      .prepare(
+  const publishSnapshot = (driverRes?: DriverExecutionResult) => {
+    const externalId = typeof driverRes?.data?.external_id === "string" ? driverRes.data.external_id : null;
+    const savedPowerState = driverRes?.data?.restore_power_state === "poweredOff" ||
+      (host.driver === "esxi-bridge" && !includeMemory && vm.power_state === "poweredOn") ? "poweredOff" : String(vm.power_state);
+    ctx.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = ctx.db.prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1").get(vmId) as { id: string } | undefined;
+      ctx.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
+      ctx.db.prepare(
         `INSERT INTO snapshots
           (id, vm_id, parent_id, name, description, power_state, vcpus, memory_mb, is_current, created_at, external_id, include_memory, quiesced)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
-      )
-      .run(
-        snapId,
-        vmId,
-        previousCurrentId,
-        trimmedName,
-        description,
-        savedPowerState,
-        Number(vm.vcpus),
-        Number(vm.memory_mb),
-        now,
-        includeMemory ? 1 : 0,
-        quiesced ? 1 : 0,
-      );
-    ctx.db.exec("COMMIT");
-  } catch (err: unknown) {
-    ctx.db.exec("ROLLBACK");
-    throw err;
-  }
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      ).run(snapId, vmId, current?.id ?? null, trimmedName, description, savedPowerState,
+        Number(vm.vcpus), Number(vm.memory_mb), new Date().toISOString(), externalId, includeMemory ? 1 : 0, quiesced ? 1 : 0);
+      ctx.db.exec("COMMIT");
+    } catch (err) {
+      ctx.db.exec("ROLLBACK");
+      throw err;
+    }
+    return externalId;
+  };
 
   if (host.driver === "simulator") {
+    publishSnapshot();
     insertSnapshotTask(
       ctx.db,
       "vm.snapshot.create",
@@ -573,7 +494,6 @@ export async function createVmSnapshotTreeItem(
           })
         : await ctx.drivers.get(host.driver).createSnapshot(host, spec, trimmedName);
   } catch (err: unknown) {
-    rollbackFailedSnapshotCreate(ctx.db, vmId, snapId, previousCurrentId);
     const msg = err instanceof Error ? err.message : String(err);
     finishSnapshotTask(ctx.db, taskId, "error", `[driver=${host.driver} error] ${msg}`);
     ctx.sso.recordAudit(actor, "vm.snapshot.create", vmId, "error", {
@@ -585,8 +505,7 @@ export async function createVmSnapshotTreeItem(
     throw err;
   }
 
-  if (!driverRes.ok) {
-    rollbackFailedSnapshotCreate(ctx.db, vmId, snapId, previousCurrentId);
+  if (!driverRes.ok || !driverRes.live_executed || driverRes.dry_run) {
     finishSnapshotTask(ctx.db, taskId, "error", formatDriverSummary(driverRes));
     ctx.sso.recordAudit(actor, "vm.snapshot.create", vmId, "error", {
       snapshot_id: snapId,
@@ -597,13 +516,7 @@ export async function createVmSnapshotTreeItem(
     throw new Error(driverRes.detail);
   }
 
-  const createdExternalId =
-    typeof driverRes.data?.external_id === "string" && driverRes.data.external_id
-      ? driverRes.data.external_id
-      : null;
-  if (createdExternalId) {
-    ctx.db.prepare("UPDATE snapshots SET external_id = ? WHERE id = ?").run(createdExternalId, snapId);
-  }
+  const createdExternalId = publishSnapshot(driverRes);
 
   finishSnapshotTask(ctx.db, taskId, "success", formatDriverSummary(driverRes));
   ctx.sso.recordAudit(actor, "vm.snapshot.create", vmId, "success", {
@@ -641,30 +554,23 @@ export async function revertVmSnapshotTreeItem(
   }
   const snap = mapSnapshotRow(snapRow);
   const vmName = String(vm.name);
-  const previousCurrentRow = ctx.db
-    .prepare("SELECT id FROM snapshots WHERE vm_id = ? AND is_current = 1 LIMIT 1")
-    .get(vmId) as { id: string } | undefined;
-  const previousCurrentId = previousCurrentRow?.id ?? null;
-  const previousVm = {
-    power_state: String(vm.power_state),
-    vcpus: Number(vm.vcpus),
-    memory_mb: Number(vm.memory_mb),
+  const publishRevert = () => {
+    ctx.db.exec("BEGIN IMMEDIATE");
+    try {
+      ctx.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
+      const changed = ctx.db.prepare("UPDATE snapshots SET is_current = 1 WHERE id = ? AND vm_id = ?").run(snap.id, vmId);
+      if (Number(changed.changes) !== 1) throw new Error("Restored snapshot no longer exists in inventory.");
+      ctx.db.prepare("UPDATE vms SET power_state = ?, vcpus = ?, memory_mb = ? WHERE id = ?")
+        .run(snap.power_state, snap.vcpus, snap.memory_mb, vmId);
+      ctx.db.exec("COMMIT");
+    } catch (err) {
+      ctx.db.exec("ROLLBACK");
+      throw err;
+    }
   };
 
-  ctx.db.exec("BEGIN IMMEDIATE");
-  try {
-    ctx.db.prepare("UPDATE snapshots SET is_current = 0 WHERE vm_id = ?").run(vmId);
-    ctx.db.prepare("UPDATE snapshots SET is_current = 1 WHERE id = ?").run(snap.id);
-    ctx.db
-      .prepare("UPDATE vms SET power_state = ?, vcpus = ?, memory_mb = ? WHERE id = ?")
-      .run(snap.power_state, snap.vcpus, snap.memory_mb, vmId);
-    ctx.db.exec("COMMIT");
-  } catch (err: unknown) {
-    ctx.db.exec("ROLLBACK");
-    throw err;
-  }
-
   if (host.driver === "simulator") {
+    publishRevert();
     insertSnapshotTask(
       ctx.db,
       "vm.snapshot.revert",
@@ -695,10 +601,9 @@ export async function revertVmSnapshotTreeItem(
   try {
     driverRes =
       host.driver === "esxi-bridge"
-        ? await revertVmSnapshot(ctx.vcenterFor(host), host, spec, snap.external_id ?? snap.name)
-        : await ctx.drivers.get(host.driver).revertSnapshot(host, spec, snap.name);
+        ? await revertVmSnapshot(ctx.vcenterFor(host), host, spec, snap.external_id ?? { name: snap.name })
+        : await ctx.drivers.get(host.driver).revertSnapshot(host, spec, snap.name, snap.external_id ?? undefined);
   } catch (err: unknown) {
-    rollbackFailedSnapshotRevert(ctx.db, vmId, snap.id, previousCurrentId, previousVm);
     const msg = err instanceof Error ? err.message : String(err);
     finishSnapshotTask(ctx.db, taskId, "error", `[driver=${host.driver} error] ${msg}`);
     ctx.sso.recordAudit(actor, "vm.snapshot.revert", vmId, "error", {
@@ -709,8 +614,7 @@ export async function revertVmSnapshotTreeItem(
     throw err;
   }
 
-  if (!driverRes.ok) {
-    rollbackFailedSnapshotRevert(ctx.db, vmId, snap.id, previousCurrentId, previousVm);
+  if (!driverRes.ok || !driverRes.live_executed || driverRes.dry_run) {
     finishSnapshotTask(ctx.db, taskId, "error", formatDriverSummary(driverRes));
     ctx.sso.recordAudit(actor, "vm.snapshot.revert", vmId, "error", {
       snapshot_id: snap.id,
@@ -720,6 +624,7 @@ export async function revertVmSnapshotTreeItem(
     throw new Error(driverRes.detail);
   }
 
+  publishRevert();
   finishSnapshotTask(ctx.db, taskId, "success", formatDriverSummary(driverRes));
   ctx.sso.recordAudit(actor, "vm.snapshot.revert", vmId, "success", {
     snapshot_id: snap.id,
@@ -838,7 +743,7 @@ export async function deleteVmSnapshotTreeItem(
             ctx.vcenterFor(host),
             host,
             spec,
-            target.external_id ?? target.name,
+            target.external_id ?? { name: target.name },
             { remove_children: removeChildren },
           )
         : await ctx.drivers.get(host.driver).deleteSnapshot(host, spec, target.name);

@@ -22,7 +22,7 @@
 }
 
 .os-console-canvas:focus {
-  box-shadow: 0 0 0 2px oklch(65% 0.14 220);
+  box-shadow: 0 0 0 2px oklch(65% 0.115 220);
 }
 
 .os-console-telemetry {

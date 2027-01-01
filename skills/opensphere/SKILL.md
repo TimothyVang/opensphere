@@ -4,7 +4,7 @@ description: Operate an OpenSphere virtualization control plane (VMs, vCenter/ES
 license: MIT
 compatibility: Needs network access to an OpenSphere 3.x server and an OAuth 2.0 bearer token (client_credentials or a user token).
 metadata:
-  mcp-server: io.github.timothyvang/opensphere
+  mcp-server: io.github.TimothyVang/opensphere
   version: "3.0.0"
 ---
 

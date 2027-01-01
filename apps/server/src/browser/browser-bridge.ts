@@ -260,6 +260,12 @@ async function customEndpoint(url: string): Promise<string> {
 
 // ---------------------------------------------------------------- page-side scripts
 
+/** The console by its markup (signed in or not), or any page in a tab that holds its session. Storage throws on opaque origins. */
+const CONSOLE_PAGE = `(() => {
+  if (document.querySelector('link[href="/mcp/server-card"]')) return true;
+  try { return sessionStorage.getItem("opensphere_token") !== null; } catch { return false; }
+})()`;
+
 /** Collect visible interactive elements, remember them in the page, and describe them. Arg: include text. */
 const OBSERVE_FN = `function (includeText, limit, textLimit) {
   const KEY = Symbol.for("opensphere.elements");
@@ -676,8 +682,22 @@ export class BrowserBridge {
     }
   }
 
+  /**
+   * Mission Control approval means a person decided. An agent working in a signed-in console tab could click Approve
+   * itself, so agent tools never read or drive the OpenSphere console.
+   */
+  private async refuseConsole(tab: TabRec): Promise<void> {
+    const { result } = await this.c().send<{ result: { value?: boolean } }>("Runtime.evaluate", { expression: CONSOLE_PAGE, returnByValue: true }, await this.session(tab));
+    if (!result.value) return;
+    this.tabs.delete(tab.id);
+    if (tab.owned) await this.c().send("Target.closeTarget", { targetId: tab.targetId });
+    else if (tab.sessionId) await this.c().send("Target.detachFromTarget", { sessionId: tab.sessionId }).catch(() => undefined);
+    throw new Error("Browser tools cannot use the OpenSphere console. Use the opensphere_* tools; a person approves missions in the console.");
+  }
+
   async observe(tabId: string, opts: { text?: boolean } = {}): Promise<Observation> {
     const tab = this.tab(tabId);
+    await this.refuseConsole(tab);
     const o = await this.callFn<Omit<Observation, "tab_id">>(tab, OBSERVE_FN, [opts.text !== false, ELEMENT_LIMIT, TEXT_LIMIT]);
     tab.url = o.url;
     tab.title = o.title;
@@ -718,6 +738,7 @@ export class BrowserBridge {
 
   async act(tabId: string, a: { action: string; element_id?: number; value?: string; key?: string; observe?: boolean }): Promise<{ result: string; observation?: Observation }> {
     const tab = this.tab(tabId);
+    await this.refuseConsole(tab);
     const need = () => {
       if (!a.element_id) throw new Error(`${a.action} needs element_id (from opensphere_browser_observe)`);
       return a.element_id;
@@ -788,6 +809,7 @@ export class BrowserBridge {
 
   async tabAction(tabId: string, a: { action: string; url?: string }): Promise<{ result: string; observation?: Observation }> {
     const tab = this.tab(tabId);
+    if (a.action !== "close") await this.refuseConsole(tab);
     const sid = await this.session(tab);
     switch (a.action) {
       case "navigate": {
@@ -817,6 +839,7 @@ export class BrowserBridge {
 
   async evaluate(tabId: string, expression: string): Promise<{ value: unknown; type: string }> {
     const tab = this.tab(tabId);
+    await this.refuseConsole(tab);
     const sid = await this.session(tab);
     const r = await this.c().send<{ result: { type: string; value?: unknown; description?: string }; exceptionDetails?: { text: string; exception?: { description?: string } } }>(
       "Runtime.evaluate",

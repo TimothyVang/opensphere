@@ -170,6 +170,8 @@ export class OpenConsoleInstance {
     };
     this.boundWheel = (e) => {
       if (!this.opts.enableMouse) return;
+      // The guest has only a vertical wheel. Sideways scrolling and Shift+wheel stay with the page, which pans with them.
+      if (e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
       e.preventDefault();
       const bit = e.deltaY < 0 ? 1 << 3 : 1 << 4;
       const { x, y } = this.canvasCoords(e);

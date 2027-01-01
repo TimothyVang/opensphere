@@ -300,7 +300,7 @@ export function DesktopClusterPill({ state, onStateChange, onClusterSwitched, no
                 <span>Pin server OpenCA X.509v3 Root CA (`/api/v1/pki/ca.pem`) on enrollment</span>
               </label>
               {!tofu && (
-                <textarea
+                <textarea aria-label="CA certificate (PEM)"
                   className="input mono"
                   rows={3}
                   placeholder="-----BEGIN CERTIFICATE----- ..."

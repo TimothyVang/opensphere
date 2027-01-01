@@ -22,6 +22,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { HostVmRecord } from "./index.js";
+import { qmpOnce } from "./qmp.js";
 import type { HostdVmRouteHandler } from "./route-context.js";
 
 export interface GuestAgentExecRequest {
@@ -125,6 +126,9 @@ export class GuestAgentCommandError extends Error {
   }
 }
 
+/** The command was delivered to a synchronized agent, but no reply came back. */
+export class GuestAgentNoReplyError extends Error {}
+
 /** One QGA command on its own connection: guest-sync first (stale replies are skipped), then the command. */
 export async function qgaCall<T = unknown>(socketPath: string, execute: string, args?: Record<string, unknown>, timeoutMs = 10_000, maxReplyBytes = MAX_QGA_REPLY_BYTES): Promise<T> {
   const sock = net.createConnection(socketPath);
@@ -212,7 +216,9 @@ export async function qgaCall<T = unknown>(socketPath: string, execute: string, 
       if (skipped > 16) throw new Error("guest agent sync mismatch");
     }
     sock.write(`${JSON.stringify(args ? { execute, arguments: args } : { execute })}\n`);
-    const reply = await next(execute);
+    const reply = await next(execute).catch((err: unknown) => {
+      throw new GuestAgentNoReplyError(err instanceof Error ? err.message : String(err));
+    });
     if (reply.error) {
       const e = reply.error as { class?: string; desc?: string };
       throw new GuestAgentCommandError(execute, String(e.class ?? "GenericError"), String(e.desc ?? "error"));
@@ -297,6 +303,33 @@ async function agent<T>(sock: string, execute: string, args: Record<string, unkn
     if (err instanceof GuestAgentCommandError) throw httpError(422, err.message);
     throw httpError(409, `guest agent did not answer (is qemu-ga running in the guest?): ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+/**
+ * Ask the guest OS to shut down or restart. The guest agent is used when it answers; a shutdown falls back to the
+ * ACPI power button. qemu-ga sends no success reply to guest-shutdown, so silence after delivery means accepted.
+ */
+export async function guestPower(vm: HostVmRecord, action: "shutdown" | "reboot"): Promise<"guest-agent" | "acpi"> {
+  if (!guestAgentDeps.isRunning(vm)) throw httpError(409, `VM ${vm.id} is not running (${vm.power_state})`);
+  const sock = guestAgentDeps.socketFor(vm);
+  let unavailable = `no guest agent channel (${GUEST_AGENT_PORT_NAME})`;
+  if (sock) {
+    try {
+      await qgaCall(sock, "guest-shutdown", { mode: action === "shutdown" ? "powerdown" : "reboot" }, 5000);
+      return "guest-agent";
+    } catch (err) {
+      if (err instanceof GuestAgentNoReplyError) return "guest-agent";
+      if (err instanceof GuestAgentCommandError) throw httpError(422, err.message);
+      unavailable = `guest agent did not answer: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  if (action === "reboot") throw httpError(409, `Guest reboot needs qemu-ga running in the guest (${unavailable})`);
+  try {
+    await qmpOnce(vm.qmp_socket, "system_powerdown");
+  } catch (err) {
+    throw httpError(409, `Guest shutdown could not be requested (${unavailable}; ACPI: ${err instanceof Error ? err.message : String(err)})`);
+  }
+  return "acpi";
 }
 
 export async function guestExecStart(vm: HostVmRecord, req: ReturnType<typeof parseExecRequest>): Promise<number> {

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import test from "node:test";
 import zlib from "node:zlib";
 import { WebSocket } from "ws";
@@ -184,6 +186,44 @@ function readFirstFrame(url: string): Promise<{ name: string; w: number; h: numb
     });
   });
 }
+
+test("a simulator VM with an explicit VNC backend never opens an external TCP connection", async (t) => {
+  let connections = 0;
+  const tripwire = createServer((socket) => {
+    connections++;
+    socket.destroy();
+  });
+  tripwire.listen(0, "127.0.0.1");
+  await once(tripwire, "listening");
+  t.after(() => tripwire.close());
+  const address = tripwire.address();
+  assert.ok(address && typeof address === "object");
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, drivers: new HypervisorDriverRegistry() });
+  t.after(() => app.close());
+  const port = await app.listen(0, "127.0.0.1");
+  const base = `http://127.0.0.1:${port}`;
+  async function post<T>(path: string, body: unknown, status: number, token?: string): Promise<T> {
+    const response = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    const result: unknown = await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result as T;
+  }
+  const { access_token: admin } = await post<{ access_token: string }>("/api/v1/auth/login", { username: "admin", password: "OpenSphere!2026" }, 200);
+  const vm = await post<{ id: string }>("/api/v1/vms", {
+    name: "demo-vnc-isolation", host_id: "host-01", datastore_id: "ds-nvme-01", network_id: "net-prod",
+    power_on: true, vnc_backend: `tcp://127.0.0.1:${address.port}`,
+  }, 201, admin);
+  const ticket = await post<{ ws_path: string }>(`/api/v1/vms/${vm.id}/console-ticket`, {}, 201, admin);
+  const frame = await readFirstFrame(`ws://127.0.0.1:${port}${ticket.ws_path}`);
+  assert.equal(connections, 0);
+  assert.equal(frame.name, "OpenSphere: demo-vnc-isolation");
+  const lamp = (16 * frame.w + 18) * 4;
+  assert.deepEqual([...frame.fb.subarray(lamp, lamp + 3)], [72, 214, 148]);
+});
 
 test("a real VM whose display cannot be reached gets an explicit NO LIVE CONSOLE screen, never the simulator", async () => {
   const registry = new HypervisorDriverRegistry();

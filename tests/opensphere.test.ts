@@ -616,6 +616,9 @@ test("Sprint 2: Multi-Hypervisor Execution Drivers (KVM Libvirt, Hyper-V, ESXi B
     if (cmd === "virsh" && args.includes("list")) {
       return { stdout: "vm-kvm-alpha\n", stderr: "", code: 0 };
     }
+    if (cmd === "virsh" && args.includes("snapshot-dumpxml")) {
+      return { stdout: "<domainsnapshot><creationTime>123</creationTime></domainsnapshot>", stderr: "", code: 0 };
+    }
     return { stdout: "ok\n", stderr: "", code: 0 };
   };
 
@@ -644,7 +647,8 @@ test("Sprint 2: Multi-Hypervisor Execution Drivers (KVM Libvirt, Hyper-V, ESXi B
   await kvm.createVm(kvmHost, vmSpec);
   await kvm.powerVm(kvmHost, vmSpec, "on");
   await kvm.migrateVm(kvmHost, kvmHost2, vmSpec);
-  await kvm.createSnapshot(kvmHost, vmSpec, "pre-patch");
+  const kvmSnapshot = await kvm.createSnapshot(kvmHost, vmSpec, "pre-patch");
+  assert.equal(kvmSnapshot.data?.external_id, "libvirt:123");
   const consoleInfo = await kvm.getConsoleEndpoint(kvmHost, vmSpec);
   assert.equal(consoleInfo.port, 5901);
 
@@ -993,6 +997,8 @@ test("Deepmode Hardening: Input Validation, 404 Semantics, Zero Internal Error L
 
     // 3. POST /api/v1/vms with name + host_id cleanly defaults datastore_id & network_id
     const inv = await req("GET", "/api/v1/inventory", undefined, adminTok);
+    assert.equal(inv.status, 200);
+    assert.equal(Object.hasOwn(inv.json, "sample_exercise"), false);
     const hosts = (inv.json.hosts as Array<{ id: string; driver: string }>) || [];
     const simHostId = hosts.find((h) => h.driver === "simulator")!.id;
     const defaultVm = await req("POST", "/api/v1/vms", { name: "auto-defaults-vm", host_id: simHostId }, adminTok);

@@ -13,7 +13,9 @@ export interface FakeQmpCommand {
 
 export type FakeQmpReply =
   | { return: unknown; events?: Array<{ event: string; data?: Record<string, unknown> }> }
-  | { error: { class: string; desc: string } };
+  | { error: { class: string; desc: string } }
+  /** No reply at all, as qemu-ga does for a successful guest-shutdown. */
+  | { silent: true };
 
 export interface FakeQmpServer {
   path: string;
@@ -62,6 +64,7 @@ export async function startFakeQmp(
           reply = handle(cmd) ?? { error: { class: "CommandNotFound", desc: `fake does not implement ${msg.execute}` } };
         }
         const id = msg.id !== undefined ? { id: msg.id } : {};
+        if ("silent" in reply) continue;
         if ("error" in reply) sock.write(`${JSON.stringify({ error: reply.error, ...id })}\n`);
         else {
           sock.write(`${JSON.stringify({ return: reply.return, ...id })}\n`);

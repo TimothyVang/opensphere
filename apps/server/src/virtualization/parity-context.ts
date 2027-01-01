@@ -2,6 +2,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuthPrincipal, Role, SsoService } from "../sso/oidc.js";
+import type { EnterpriseRbacService } from "../sso/rbac.js";
 import type { FleetEngine } from "./engine.js";
 import type { SdnAndDataProtection as SdnService } from "./sdn.js";
 import type { HostServices } from "./host-services.js";
@@ -32,6 +33,7 @@ export function sanitizeParityError(err: unknown): string {
 
 export interface ParityServerContext {
   readonly db: DatabaseSync;
+  readonly rbac?: EnterpriseRbacService;
   readonly sso: SsoService;
   readonly fleet: FleetEngine;
   readonly sdn: SdnService;
@@ -86,6 +88,7 @@ export interface ParityMcpModule {
 export function buildParityServerContext(deps: {
   db: DatabaseSync;
   dbPath?: string;
+  rbac?: EnterpriseRbacService;
   sso: SsoService;
   fleet: FleetEngine;
   sdn: SdnService;
@@ -135,6 +138,7 @@ export function buildParityServerContext(deps: {
 
   return {
     db: deps.db,
+    rbac: deps.rbac,
     sso: deps.sso,
     fleet: deps.fleet,
     sdn: deps.sdn,

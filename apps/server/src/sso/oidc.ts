@@ -33,6 +33,19 @@ const GITHUB_OAUTH = {
   scopes: "read:user user:email",
 };
 
+const GUEST_AUDIT_ACTIONS = ["guest.exec", "guest.set_static_ip", "console.disconnect.lock_verified"];
+
+function guestAuditMetadata(raw: unknown): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  if (raw && typeof raw === "object") {
+    for (const key of ["exec_id", "agent", "argc", "status", "exit_code", "simulator", "method", "guest_lock_verified"] as const) {
+      const value = (raw as Record<string, unknown>)[key];
+      if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") safe[key] = value;
+    }
+  }
+  return safe;
+}
+
 export type Role = "Administrator" | "Operator" | "ConsoleOnly" | "ReadOnly";
 
 export interface AuthPrincipal {
@@ -168,7 +181,7 @@ export interface IdJagExchangeInput {
   scope?: string;
 }
 
-export function hasRole(principal: AuthPrincipal, minRole: Role): boolean {
+export function hasRole(principal: Pick<AuthPrincipal, "role">, minRole: Role): boolean {
   if (principal.role === "ConsoleOnly") {
     return minRole === "ConsoleOnly";
   }
@@ -265,10 +278,19 @@ async function fetchJsonWithTimeout(
   return (await res.json()) as Record<string, unknown>;
 }
 
+const PROOF_FAILURES = 10;
+const PROOF_WINDOW_MS = 15 * 60_000;
+const tooManyAttempts = (lockMs: number) => ({
+  code: "too_many_attempts",
+  detail: `Too many failed attempts. Try again in ${Math.ceil(lockMs / 60_000)} min.`,
+});
+
 export class SsoService {
   public keyPair!: SigningKeyPair;
   private verificationKeys: SigningKeyPair[] = [];
   private readonly dbFilePath: string | null;
+  /** Times of recent failed password or TOTP checks, per account and client address. */
+  private readonly failedProofs = new Map<string, number[]>();
 
   constructor(private db: DatabaseSync) {
     this.dbFilePath = this.detectDbFilePath();
@@ -340,6 +362,15 @@ export class SsoService {
     // when an entry names none. Google, Microsoft and GitHub providers are deny-by-default without entries.
     addColumn("idp_providers", "allowed_identities", "TEXT");
     addColumn("idp_providers", "default_role", "TEXT");
+    addColumn("users", "session_version", "INTEGER NOT NULL DEFAULT 0");
+    this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS users_invalidate_sessions
+      AFTER UPDATE OF role, disabled, status ON users
+      WHEN OLD.role IS NOT NEW.role OR OLD.disabled IS NOT NEW.disabled OR OLD.status IS NOT NEW.status
+      BEGIN
+        UPDATE users SET session_version = session_version + 1 WHERE id = NEW.id;
+      END;
+    `);
   }
 
   private loadOrCreateSigningKeys(): void {
@@ -465,7 +496,7 @@ export class SsoService {
     const prevHash = prev?.event_hash ?? "0".repeat(64);
     const id = `aud-${crypto.randomUUID().slice(0, 12)}`;
     const ts = new Date().toISOString();
-    const metaJson = JSON.stringify(metadata);
+    const metaJson = JSON.stringify(GUEST_AUDIT_ACTIONS.includes(action) ? guestAuditMetadata(metadata) : metadata);
     const eventHash = crypto
       .createHash("sha256")
       .update(`${prevHash}|${id}|${ts}|${actor}|${action}|${resource}|${outcome}|${ip}|${tenantId}|${metaJson}`)
@@ -497,7 +528,7 @@ export class SsoService {
     return this.db.prepare("SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?").all(limit) as Array<Record<string, unknown>>;
   }
 
-  queryAudit(filter: { actor?: string; action?: string; tenantId?: string; from?: string; to?: string; limit?: number; offset?: number } = {}): { items: Array<Record<string, unknown>>; total: number } {
+  queryAudit(filter: { actor?: string; action?: string; tenantId?: string; from?: string; to?: string; limit?: number; offset?: number; guestVmIds?: string[] } = {}): { items: Array<Record<string, unknown>>; total: number } {
     const conds: string[] = [];
     const params: unknown[] = [];
     if (filter.actor) { conds.push("actor = ?"); params.push(filter.actor); }
@@ -505,11 +536,22 @@ export class SsoService {
     if (filter.tenantId) { conds.push("COALESCE(tenant_id, 'default') = ?"); params.push(filter.tenantId); }
     if (filter.from) { conds.push("timestamp >= ?"); params.push(filter.from); }
     if (filter.to) { conds.push("timestamp <= ?"); params.push(filter.to); }
+    if (filter.guestVmIds) {
+      conds.push(`(action NOT IN (${GUEST_AUDIT_ACTIONS.map(() => "?").join(", ")}) OR resource IN (SELECT value FROM json_each(?)))`);
+      params.push(...GUEST_AUDIT_ACTIONS, JSON.stringify(filter.guestVmIds));
+    }
     const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
     const limit = Math.max(1, Math.min(1000, filter.limit ?? 100));
     const offset = Math.max(0, filter.offset ?? 0);
     const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM audit_events ${where}`).get(...(params as never[])) as { n: number }).n);
     const items = this.db.prepare(`SELECT * FROM audit_events ${where} ORDER BY seq DESC LIMIT ? OFFSET ?`).all(...(params as never[]), limit, offset) as Array<Record<string, unknown>>;
+    if (filter.guestVmIds) {
+      for (const item of items) {
+        if (GUEST_AUDIT_ACTIONS.includes(String(item.action))) {
+          item.metadata = JSON.stringify(guestAuditMetadata(JSON.parse(String(item.metadata))));
+        }
+      }
+    }
     return { items, total };
   }
 
@@ -542,6 +584,25 @@ export class SsoService {
     this.verifiedAudit = { seq: lastSeq, hash: prev, count: rows.length };
     return { valid: true, checked: rows.length };
   }
+
+  /** Milliseconds until this account may try again from this address, or 0. */
+  private proofLockMs(key: string): number {
+    const recent = (this.failedProofs.get(key) ?? []).filter((at) => Date.now() - at < PROOF_WINDOW_MS);
+    return recent.length < PROOF_FAILURES ? 0 : recent[0] + PROOF_WINDOW_MS - Date.now();
+  }
+
+  private proofFailed(key: string) {
+    const now = Date.now();
+    const recent = (this.failedProofs.get(key) ?? []).filter((at) => now - at < PROOF_WINDOW_MS);
+    // re-inserted so the map stays ordered by latest failure and expired entries are at the front
+    this.failedProofs.delete(key);
+    for (const [other, times] of this.failedProofs) {
+      if (now - times[times.length - 1] < PROOF_WINDOW_MS) break;
+      this.failedProofs.delete(other);
+    }
+    this.failedProofs.set(key, [...recent, now]);
+  }
+
   authenticateCredentials(
     username: string,
     password: string,
@@ -551,7 +612,11 @@ export class SsoService {
     const user = this.db
       .prepare("SELECT * FROM users WHERE (username = ? OR email = ?) AND status = 'active' AND COALESCE(disabled, 0) = 0")
       .get(username, username) as UserRow | undefined;
+    const proofKey = `${user?.id ?? username}|${sourceIp}`;
+    const lockMs = this.proofLockMs(proofKey);
+    if (lockMs) return { ok: false, ...tooManyAttempts(lockMs) };
     if (!user || !verifyPassword(password, user.password_hash)) {
+      this.proofFailed(proofKey);
       this.recordAudit(username || "anonymous", "auth.login", "sso", "denied", { reason: "invalid_credentials" }, sourceIp);
       return { ok: false, code: "invalid_credentials", detail: "Invalid username or password." };
     }
@@ -561,15 +626,55 @@ export class SsoService {
       }
       const decryptedTotp = decryptAtRest(user.totp_secret, this.dbFilePath) ?? user.totp_secret;
       if (!verifyTotpCode(decryptedTotp, totpCode)) {
+        this.proofFailed(proofKey);
         this.recordAudit(user.username, "auth.mfa", "sso", "denied", { reason: "invalid_totp" }, sourceIp);
         return { ok: false, code: "invalid_mfa", detail: "Invalid or expired TOTP code." };
       }
     }
+    this.failedProofs.delete(proofKey);
     this.recordAudit(user.username, "auth.login", "sso", "success", { role: user.role, mfa: Boolean(user.totp_enabled) }, sourceIp);
     return { ok: true, user };
   }
 
+  /** Re-checks the password (and TOTP code, if enrolled) behind a live session. A session alone cannot pass. */
+  confirmIdentity(userId: string, proof: Record<string, unknown>, sourceIp = "127.0.0.1"): { code: string; detail: string } | null {
+    const password = typeof proof.confirm_password === "string" ? proof.confirm_password : "";
+    if (!password) return { code: "confirmation_required", detail: "Enter your OpenSphere password to confirm this change." };
+    const user = this.db
+      .prepare("SELECT * FROM users WHERE id = ? AND status = 'active' AND COALESCE(disabled, 0) = 0")
+      .get(userId) as UserRow | undefined;
+    const proofKey = `${userId}|${sourceIp}`;
+    const lockMs = this.proofLockMs(proofKey);
+    if (lockMs) return tooManyAttempts(lockMs);
+    const refuse = (code: string, detail: string) => {
+      this.proofFailed(proofKey);
+      this.recordAudit(user?.username ?? userId, "auth.confirm", "sso", "denied", { reason: code }, sourceIp);
+      return { code, detail };
+    };
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      return refuse("invalid_credentials", user && user.idp_source !== "local"
+        ? "Password not accepted. Accounts that only sign in through an identity provider have no OpenSphere password; sign in with a local administrator account to confirm this change."
+        : "Password not accepted.");
+    }
+    if (user.totp_enabled === 1 && user.totp_secret) {
+      const code = typeof proof.confirm_totp_code === "string" ? proof.confirm_totp_code : "";
+      if (!code) return { code: "mfa_required", detail: "Enter the 6-digit code from your authenticator app." };
+      if (!verifyTotpCode(decryptAtRest(user.totp_secret, this.dbFilePath) ?? user.totp_secret, code)) {
+        return refuse("invalid_mfa", "Invalid or expired authenticator code.");
+      }
+    }
+    this.failedProofs.delete(proofKey);
+    return null;
+  }
+
+  private activeSessionUser(id: string) {
+    return this.db.prepare("SELECT role, session_version FROM users WHERE id = ? AND status = 'active' AND COALESCE(disabled, 0) = 0")
+      .get(id) as { role: Role; session_version: number } | undefined;
+  }
+
   issueTokensForUser(user: UserRow, issuer: string, audience = "opensphere-web", nonce?: string) {
+    const current = this.activeSessionUser(user.id);
+    if (!current || current.role !== user.role) throw new Error("User session is no longer active");
     const claims: Record<string, unknown> = {
       iss: issuer,
       sub: user.id,
@@ -578,6 +683,7 @@ export class SsoService {
       email: user.email,
       name: user.display_name,
       role: user.role,
+      session_version: current.session_version,
     };
     if (nonce) claims.nonce = nonce;
     const access_token = signJwtRs256({ ...claims, token_use: "access" }, this.keyPair, 3600);
@@ -948,8 +1054,9 @@ export class SsoService {
       user = existing;
     }
     if (user) {
+      if (!this.activeSessionUser(user.id)) throw denied();
       this.db
-        .prepare("UPDATE users SET display_name = ?, role = ?, idp_source = ?, status = 'active' WHERE id = ?")
+        .prepare("UPDATE users SET display_name = ?, role = ?, idp_source = ? WHERE id = ?")
         .run(displayName, mappedRole, idpId, user.id);
       user = this.db.prepare("SELECT * FROM users WHERE id = ?").get(user.id) as unknown as UserRow;
     } else {
@@ -1145,6 +1252,8 @@ export class SsoService {
     const { user, mappedRole } = this.jitProvisionFederatedUser(idpId, claims, roleClaimPath, sub, { restrictToIdp: true });
     // An Administrator role is only carried by a token that was granted opensphere:admin.
     const role: Role = mappedRole === "Administrator" && !granted.includes("opensphere:admin") ? "Operator" : mappedRole;
+    const current = this.activeSessionUser(user.id);
+    if (!current || current.role !== mappedRole) throw invalidGrant("account_not_active");
 
     const expiresIn = 3600;
     const access_token = signJwtRs256(
@@ -1160,6 +1269,7 @@ export class SsoService {
         scope,
         token_use: "access",
         idp: idpId,
+        session_version: current.session_version,
       },
       this.keyPair,
       expiresIn,
@@ -1438,12 +1548,12 @@ export class SsoService {
       const h = crypto.createHash("sha256").update(raw).digest("hex");
       const tok = this.db
         .prepare(`
-          SELECT t.id as tok_id, t.role as tok_role, t.expires_at, u.id, u.username, u.email, u.display_name
+          SELECT t.id as tok_id, t.role as tok_role, t.expires_at, u.id, u.username, u.email, u.display_name, u.role as user_role
           FROM api_tokens t JOIN users u ON t.user_id = u.id
-          WHERE t.token_hash = ? AND u.status = 'active'
+          WHERE t.token_hash = ? AND u.status = 'active' AND COALESCE(u.disabled, 0) = 0
         `)
         .get(h) as Record<string, unknown> | undefined;
-      if (!tok) return null;
+      if (!tok || !hasRole({ role: tok.user_role as Role }, tok.tok_role as Role)) return null;
       if (tok.expires_at && new Date(String(tok.expires_at)).getTime() < Date.now()) return null;
       const tokId = String(tok.tok_id);
       const nowMs = Date.now();
@@ -1463,7 +1573,16 @@ export class SsoService {
 
     // 2. RS256 OIDC JWT (verifies against active AND previous signing keys in JWKS)
     const payload = verifyJwtRs256Any(raw, this.verificationKeys);
-    if (!payload || !payload.sub || payload.token_use === "id") return null;
+    if (!payload || typeof payload.sub !== "string" || !payload.sub || payload.token_use === "id") return null;
+    const role = String(payload.role ?? "ReadOnly") as Role;
+    if (!Object.hasOwn(ROLE_RANK, role)) return null;
+    // Client-credentials grants are not user sessions. Browser federation and ID-JAG both provision a user.
+    if (!payload.sub.startsWith("client:")) {
+      const current = this.activeSessionUser(payload.sub);
+      if (!current || current.session_version !== (payload.session_version ?? 0)) return null;
+      const narrowedFederatedGrant = typeof payload.idp === "string" && current.role === "Administrator" && role === "Operator";
+      if (current.role !== role && !narrowedFederatedGrant) return null;
+    }
     if (payload.jti) {
       const revoked = this.db.prepare("SELECT 1 FROM revoked_tokens WHERE jti = ?").get(String(payload.jti));
       if (revoked) return null;
@@ -1473,7 +1592,7 @@ export class SsoService {
       username: String(payload.preferred_username ?? ""),
       email: String(payload.email ?? ""),
       display_name: String(payload.name ?? ""),
-      role: String(payload.role ?? "ReadOnly") as Role,
+      role,
       auth_method: "jwt",
       audience: typeof payload.aud === "string" || Array.isArray(payload.aud) ? (payload.aud as string | string[]) : undefined,
       scopes: typeof payload.scope === "string" ? payload.scope.split(/\s+/).filter(Boolean) : undefined,

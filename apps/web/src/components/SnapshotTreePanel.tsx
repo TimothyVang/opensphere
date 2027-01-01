@@ -345,14 +345,14 @@ export function SnapshotTreePanel(props: SnapshotTreePanelProps) {
         }}
       >
         <div className="row" style={{ gap: 8 }}>
-          <input
+          <input aria-label="Snapshot name"
             className="input"
             placeholder="Snapshot name…"
             value={snapName}
             onChange={(e) => setSnapName(e.target.value)}
             style={{ flex: "1 1 180px" }}
           />
-          <input
+          <input aria-label="Snapshot description"
             className="input"
             placeholder="Description (optional)…"
             value={snapDescription}

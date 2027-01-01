@@ -23,6 +23,7 @@ import type {
   RemoteVmSummary,
   VmReconfigure,
 } from "../index.js";
+import { SnapshotIdentityError } from "../index.js";
 import { recordDriverOpMetric } from "../../observability/metrics.js";
 import {
   ProxmoxClient,
@@ -51,6 +52,12 @@ export interface ProxmoxEndpointStore {
 
 const MiB = 1048576;
 const GiB = 1073741824;
+
+function powerState(status: string | undefined): RemoteVmSummary["power_state"] {
+  if (status === "running") return "poweredOn";
+  if (status === "stopped") return "poweredOff";
+  return status === "paused" || status === "suspended" ? "suspended" : "unknown";
+}
 
 export class ProxmoxAdapter implements HypervisorAdapter {
   readonly kind = "proxmox" as const;
@@ -116,6 +123,7 @@ export class ProxmoxAdapter implements HypervisorAdapter {
       };
     } catch (err) {
       recordDriverOpMetric(this.kind, operation, "error");
+      if (err instanceof SnapshotIdentityError) throw err;
       return { ...base, ok: false, commands: [{ cmd: "PVE API", args: [label] }], detail: `${label} failed: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
@@ -160,13 +168,19 @@ export class ProxmoxAdapter implements HypervisorAdapter {
     return guests.map((g) => ({
       external_id: guestExternalId(g),
       name: g.name,
-      power_state: g.status === "running" ? "poweredOn" : g.status === "paused" || g.status === "suspended" ? "suspended" : "poweredOff",
+      power_state: powerState(g.status),
       vcpus: g.cpus ? Math.max(1, Math.round(g.cpus)) : undefined,
       memory_mb: g.maxmem ? Math.round(g.maxmem / MiB) : undefined,
       disk_gb: g.maxdisk ? Math.round(g.maxdisk / GiB) : undefined,
       guest_os: g.type === "lxc" ? "Proxmox LXC container" : "Proxmox QEMU guest",
       is_template: g.template === true,
     }));
+  }
+
+  async livePower(host: HypervisorHost, vm: HypervisorVmSpec): Promise<RemoteVmSummary["power_state"]> {
+    const g = this.guest(vm);
+    const client = this.clientFor(host);
+    return powerState(await this.track(host, () => client.guestStatus(g.node, g.type, g.vmid)));
   }
 
   async createVm(host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult> {
@@ -351,12 +365,26 @@ export class ProxmoxAdapter implements HypervisorAdapter {
 
   async createSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
     const g = this.guest(vm);
-    return this.runTask(host, "createSnapshot", g.node, `${g.type}/${g.vmid} snapshot ${snapName}`, (c) => c.snapshot(g.node, g.type, g.vmid, "create", snapName));
+    const result = await this.runTask(host, "createSnapshot", g.node, `${g.type}/${g.vmid} snapshot ${snapName}`, (c) => c.snapshot(g.node, g.type, g.vmid, "create", snapName));
+    if (result.ok) {
+      const client = this.clientFor(host);
+      const external_id = await this.track(host, () => client.snapshotIdentity(g.node, g.type, g.vmid, snapName));
+      if (!external_id) throw new Error("Created snapshot identity could not be read from Proxmox.");
+      // Snapshots are taken without memory, so PVE always leaves the guest stopped after a rollback.
+      result.data = { ...result.data, external_id, restore_power_state: "poweredOff" };
+    }
+    return result;
   }
 
-  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
+  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string, expectedIdentity?: string): Promise<DriverExecutionResult> {
     const g = this.guest(vm);
-    return this.runTask(host, "revertSnapshot", g.node, `${g.type}/${g.vmid} rollback ${snapName}`, (c) => c.snapshot(g.node, g.type, g.vmid, "rollback", snapName));
+    return this.runTask(host, "revertSnapshot", g.node, `${g.type}/${g.vmid} rollback ${snapName}`, async (c) => {
+      if (expectedIdentity !== undefined) {
+        const identity = await c.snapshotIdentity(g.node, g.type, g.vmid, snapName).catch(() => undefined);
+        if (identity !== expectedIdentity) throw new SnapshotIdentityError();
+      }
+      return c.snapshot(g.node, g.type, g.vmid, "rollback", snapName);
+    });
   }
 
   async deleteSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {

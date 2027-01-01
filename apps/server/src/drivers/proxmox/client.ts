@@ -380,12 +380,29 @@ export class ProxmoxClient {
       }));
   }
 
+  /** One guest's status from its own node. `/cluster/resources` can lag it by about ten seconds. */
+  async guestStatus(node: string, type: ProxmoxGuestType, vmid: number): Promise<string> {
+    const row = await this.request<{ status?: unknown }>("GET", `/nodes/${assertNodeName(node)}/${type}/${assertVmid(vmid)}/status/current`);
+    return String(row?.status ?? "unknown");
+  }
+
   /** POST /nodes/{node}/{type}/{vmid}/status/{action}; returns the task UPID. */
   async guestStatusAction(node: string, type: ProxmoxGuestType, vmid: number, action: ProxmoxStatusAction): Promise<string> {
     if (type === "lxc" && (action === "reset" || action === "resume" || action === "suspend")) {
       throw new Error(`LXC containers do not support ${action} through the PVE API`);
     }
-    return this.upid(await this.request<string>("POST", `/nodes/${assertNodeName(node)}/${type}/${assertVmid(vmid)}/status/${action}`, {}));
+    // PVE gives up on a graceful stop after 60 s by default; guests get the same 3 minutes as on the other drivers.
+    const params: Record<string, number> = action === "shutdown" || action === "reboot" ? { timeout: 180 } : {};
+    return this.upid(await this.request<string>("POST", `/nodes/${assertNodeName(node)}/${type}/${assertVmid(vmid)}/status/${action}`, params));
+  }
+
+  async snapshotIdentity(node: string, type: ProxmoxGuestType, vmid: number, name: string): Promise<string | undefined> {
+    if (name === "current") return undefined;
+    const snapshots = await this.request<Array<{ name?: unknown; snaptime?: unknown }>>("GET", `/nodes/${assertNodeName(node)}/${type}/${assertVmid(vmid)}/snapshot`);
+    const matches = snapshots.filter((snapshot) => snapshot.name === name);
+    const rawTime = matches[0]?.snaptime;
+    const snaptime = typeof rawTime === "number" || typeof rawTime === "string" ? Number(rawTime) : NaN;
+    return matches.length === 1 && Number.isSafeInteger(snaptime) && snaptime > 0 ? `pve:${snaptime}` : undefined;
   }
 
   async snapshot(node: string, type: ProxmoxGuestType, vmid: number, op: "create" | "rollback" | "delete", name: string): Promise<string> {

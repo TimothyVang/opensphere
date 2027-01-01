@@ -569,7 +569,7 @@ export function AssistantDrawer(props: {
           </div>
         )}
         <div className="row" style={{ gap: 6, alignItems: "flex-end", flexWrap: "nowrap" }}>
-          <textarea
+          <textarea aria-label="Message to the assistant"
             ref={inputRef}
             className="input"
             rows={2}

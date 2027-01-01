@@ -176,6 +176,10 @@ test("Proxmox VE adapter: power ops wait on the UPID; VNC console goes through a
     assert.ok(fake.requests.some((r) => r.method === "POST" && r.path === "/nodes/pve1/qemu/101/status/stop"));
     assert.ok(fake.requests.some((r) => r.path.startsWith("/nodes/pve1/tasks/UPID")), "power op waits on its UPID");
 
+    const shutdown = await adapter.guestPower(host, spec, "shutdown");
+    assert.equal(shutdown.ok, true, shutdown.detail);
+    assert.equal(fake.requests.find((r) => r.path === "/nodes/pve1/qemu/101/status/shutdown")?.body.timeout, "180", "PVE's own default stops waiting after 60 s");
+
     fake.failNextTask("VM 101 already running");
     const on = await adapter.powerVm(host, spec, "on");
     assert.equal(on.ok, false);

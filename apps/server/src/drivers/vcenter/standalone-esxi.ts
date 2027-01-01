@@ -88,8 +88,9 @@ export async function listStandaloneEsxiVms(transport: VcenterTransport, host: H
         "guest.toolsStatus",
       ]);
       return rows.map((row) => {
-        const ps = (row.text("runtime.powerState") || "poweredOff").toLowerCase();
-        const power_state: RemoteVmSummary["power_state"] = ps === "poweredon" ? "poweredOn" : ps === "suspended" ? "suspended" : "poweredOff";
+        const ps = row.text("runtime.powerState")?.toLowerCase();
+        const power_state: RemoteVmSummary["power_state"] = ps === "poweredon" ? "poweredOn" : ps === "suspended" ? "suspended"
+          : ps === "poweredoff" ? "poweredOff" : "unknown";
         return {
           external_id: row.ref,
           name: row.text("name") || row.ref,

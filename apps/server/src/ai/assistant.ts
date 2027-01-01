@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { MCP_TOOLS, type OpenSphereMcpHandler } from "../mcp/mcp-server.js";
+import { MCP_TOOLS, resolveToolName, type OpenSphereMcpHandler } from "../mcp/mcp-server.js";
 import { hasRole, type AuthPrincipal } from "../sso/oidc.js";
 
 type Api = "anthropic" | "openai" | "codex";
@@ -165,6 +165,9 @@ function combineSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
 
 const CORE_TOOL_NAMES: Record<string, true> = {
   opensphere_inventory: true,
+  opensphere_fleet_health: true,
+  opensphere_fleet_status: true,
+  opensphere_propose_fleet_mission: true,
   opensphere_list_vms: true,
   opensphere_get_vm_hardware: true,
   opensphere_get_vm_metadata: true,
@@ -676,9 +679,11 @@ export class AiAssistant {
     const messages = (Array.isArray(req.messages) ? req.messages : []).slice(-30).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content ?? "").slice(0, 20_000) }));
     if (!messages.length || messages[messages.length - 1].role !== "user") throw new Error("Send at least one user message");
     const allMcpTools = MCP_TOOLS.filter((t) => hasRole(principal, t.minRole));
+    const allowChanges = req.allow_changes === true;
     const mutating = new Set(allMcpTools.filter((t) => t.mutating).map((t) => t.name));
     const uiTools = (Array.isArray(req.uiTools) ? req.uiTools : [])
-      .filter((t) => typeof t?.name === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(t.name) && !t.name.startsWith("opensphere_"))
+      .filter((t) => typeof t?.name === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(t.name) && !t.name.startsWith("opensphere_") &&
+        resolveToolName(t.name) === t.name && t.name !== UNLOCK_TOOL_SPEC.name)
       .slice(0, 24)
       .map((t) => ({ name: t.name, description: String(t.description ?? "").slice(0, 1000), schema: t.parameters ?? { type: "object", properties: {} }, ui: true }));
     const uiNames = new Set(uiTools.map((t) => t.name));
@@ -711,7 +716,7 @@ export class AiAssistant {
       .join("\n");
     const staticSystem =
       `You are the OpenSphere assistant for ${principal.username} (role ${principal.role}). Use the tools to answer about and act on VMs, hosts and the fleet. ` +
-      (req.allow_changes
+      (allowChanges
         ? "Changes are allowed: confirm the target before destructive actions; opensphere_delete_vm needs dry_run first, then its plan_id."
         : "Changes are NOT allowed in this chat: every changing tool runs as a dry run; describe the plan and tell the user to enable changes to apply it.") +
       (allMcpTools.some((t) => t.name === "opensphere_terraform_plan")
@@ -720,6 +725,7 @@ export class AiAssistant {
       (allMcpTools.some((t) => t.name === "opensphere_browser_open")
         ? " For browser automation (opensphere_browser_*), unlock the browser domain if needed, close tabs you opened when done, and ask before submitting payments, deleting data, or sending messages."
         : "") +
+      " Check fleet health with opensphere_fleet_health. For a multi-VM change or guest job, use opensphere_propose_fleet_mission instead of direct writes. Never send secrets. A proposal is not execution: an administrator must approve in Mission Control. Report evidence via opensphere_fleet_status; distinguish simulation from real results." +
       " Be concise and plain-spoken; the user is not a specialist." +
       (uiTools.length
         ? " You can show things in the chat with the UI tools (tables, cards, charts, steps, action buttons) and change the console view (select a VM, open a tab, filter, theme). Prefer a visual (table, cards, chart) whenever it makes an answer easier to understand, then add one or two sentences. opensphere_list_vms with count_by returns total, powered_on, powered_off, suspended, vcpus, and memory_gb per group/owner/power_state/host in a SINGLE call — never call opensphere_list_vms repeatedly per group. Use as few tool calls as possible and never call delete or other changing tools unless the user asked for that change."
@@ -727,7 +733,6 @@ export class AiAssistant {
     const system = contextText ? `${staticSystem}\nWhat the user is looking at:\n${contextText}` : staticSystem;
 
     const steps: Array<{ tool: string; args: unknown; ok: boolean; summary: string }> = [];
-    const isSequentialMutation = (name: string) => Boolean(req.allow_changes) && mutating.has(name) && !uiNames.has(name);
     const runTool = async (name: string, args: Record<string, unknown>) => {
       const id = `call_${crypto.randomUUID().slice(0, 12)}`;
       if (name === UNLOCK_TOOL_SPEC.name) {
@@ -741,7 +746,7 @@ export class AiAssistant {
         steps.push({ tool: name, args, ok: true, summary: "shown in the chat" });
         return "Shown to the user in the console.";
       }
-      const a = mutating.has(name) && !req.allow_changes ? { ...args, dry_run: true } : args;
+      const a = mutating.has(name) && !allowChanges ? { ...args, dry_run: true } : args;
       hooks.onToolStart?.(id, name, a, false);
       const out = await this.mcp.callToolAndWait(name, a, principal);
       const text = out.kind === "ok" ? projectToolOutput(out.structured) : `ERROR: ${out.message}`;
@@ -750,14 +755,15 @@ export class AiAssistant {
       return text;
     };
     const runBatch = async (calls: Array<{ name: string; args: Record<string, unknown> }>): Promise<string[]> => {
-      if (calls.length <= 1) {
-        return calls.length === 1 ? [await runTool(calls[0]!.name, calls[0]!.args)] : [];
-      }
-      if (calls.every((c) => !isSequentialMutation(c.name))) {
-        return Promise.all(calls.map((c) => runTool(c.name, c.args)));
+      const active = new Set(buildActiveTools().map((t) => t.name));
+      const canonical = calls.map((c) => ({ ...c, name: resolveToolName(c.name) }));
+      const dispatch = async ({ name, args }: (typeof canonical)[number]) =>
+        active.has(name) ? runTool(name, args) : "ERROR: Tool is not available in this round.";
+      if (!allowChanges || !canonical.some((c) => active.has(c.name) && mutating.has(c.name))) {
+        return Promise.all(canonical.map(dispatch));
       }
       const results: string[] = [];
-      for (const c of calls) results.push(await runTool(c.name, c.args));
+      for (const c of canonical) results.push(await dispatch(c));
       return results;
     };
     const reply =
@@ -766,7 +772,7 @@ export class AiAssistant {
         : p.api === "codex"
           ? await this.codexLoop(p, model, system, messages, buildActiveTools, runBatch, hooks)
           : await this.openaiLoop(p, cred.key, model, system, messages, buildActiveTools, runBatch, hooks);
-    return { provider: p.id, model, reply, steps, changes_allowed: Boolean(req.allow_changes) };
+    return { provider: p.id, model, reply, steps, changes_allowed: allowChanges };
   }
 
   private async anthropicLoop(

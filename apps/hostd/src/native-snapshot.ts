@@ -182,7 +182,30 @@ export interface NativeSnapshotResult {
   quiesced: boolean;
   quiesce_note?: string;
   protected?: boolean;
+  external_id?: string;
+  restore_power_state?: "poweredOff";
   commands: string[][];
+}
+
+export async function nativeSnapshotIdentity(
+  vm: HostVmRecord,
+  name: string,
+  run = nativeSnapshotDeps.run,
+): Promise<string | undefined> {
+  if (!SNAP_RE.test(name)) throw httpError(400, `invalid snapshot name ${name}`);
+  const backend = diskBackend(vm.disk_path);
+  if (backend.kind === "file") return undefined;
+  if (backend.kind === "rbd") {
+    const listing = await run(rbdBin(), ["snap", "ls", "--format", "json", backend.spec]);
+    const matches = (JSON.parse(listing.stdout) as Array<{ name?: string; id?: number; timestamp?: string }>).filter((snap) => snap.name === name);
+    const snap = matches[0];
+    return matches.length === 1 && Number.isSafeInteger(snap?.id) ? JSON.stringify(["rbd", snap!.id, snap!.timestamp ?? null]) : undefined;
+  }
+  const result = backend.kind === "zvol"
+    ? await run(zfsBin(), ["get", "-Hp", "-o", "value", "guid", `${backend.dataset}@${name}`])
+    : await run(process.env.OPENSPHERE_LVS_BIN || "lvs", ["--noheadings", "-o", "lv_uuid", `${backend.vg}/${backend.lv}-${name}`]);
+  const id = result.stdout.trim();
+  return /^[A-Za-z0-9-]+$/.test(id) ? `${backend.kind}:${id}` : undefined;
 }
 
 /**
@@ -192,8 +215,11 @@ export async function nativeSnapshotOp(
   vm: HostVmRecord,
   op: "create" | "revert" | "delete",
   snapName: string,
-  opts: { running: boolean; protect?: boolean },
+  opts: { running: boolean; protect?: boolean; expectedIdentity?: string },
 ): Promise<NativeSnapshotResult | null> {
+  if (op !== "delete" && vm.disks?.slice(1).some((disk) => !disk.readonly)) {
+    throw httpError(409, "Snapshots of VMs with other writable disks are not supported.");
+  }
   const backend = diskBackend(vm.disk_path);
   if (backend.kind === "file") return null;
   if (!SNAP_RE.test(snapName)) throw httpError(400, `invalid snapshot name ${snapName}`);
@@ -207,16 +233,27 @@ export async function nativeSnapshotOp(
     return nativeSnapshotDeps.run(bin, args);
   };
 
+  let approvedIdentity: string | undefined;
+  if (op === "revert" && opts.expectedIdentity !== undefined) {
+    approvedIdentity = await nativeSnapshotIdentity(vm, snapName, run).catch(() => undefined);
+    if (approvedIdentity !== opts.expectedIdentity) throw httpError(409, "The approved snapshot identity is missing or differs from the live snapshot.");
+  }
+  const createdSnapshot = async (frozen: { quiesced: boolean; quiesce_note?: string }) => {
+    const external_id = await nativeSnapshotIdentity(vm, snapName, run);
+    if (!external_id) throw new Error("Created storage snapshot identity could not be read.");
+    return { external_id, restore_power_state: "poweredOff" as const, quiesced: frozen.quiesced, ...(frozen.quiesce_note ? { quiesce_note: frozen.quiesce_note } : {}) };
+  };
+
   if (backend.kind === "rbd") {
     const target = `${backend.spec}@${snapName}`;
     if (op === "create") {
       const frozen = await withGuestFreeze(vm, opts.running, () => run(rbdBin(), ["snap", "create", target]));
       if (opts.protect) await run(rbdBin(), ["snap", "protect", target]);
-      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "rbd", live: opts.running, quiesced: frozen.quiesced, ...(frozen.quiesce_note ? { quiesce_note: frozen.quiesce_note } : {}), protected: Boolean(opts.protect), commands };
+      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "rbd", live: opts.running, ...(await createdSnapshot(frozen)), protected: Boolean(opts.protect), commands };
     }
     if (op === "revert") {
       await run(rbdBin(), ["snap", "rollback", "--no-progress", target]);
-      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "rbd", live: false, quiesced: false, commands };
+      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "rbd", live: false, quiesced: false, external_id: approvedIdentity, commands };
     }
     const listing = await run(rbdBin(), ["snap", "ls", "--format", "json", backend.spec]);
     let isProtected = false;
@@ -239,11 +276,11 @@ export async function nativeSnapshotOp(
     const snapPath = `${backend.vg}/${snapLv}`;
     if (op === "create") {
       const frozen = await withGuestFreeze(vm, opts.running, () => run(lvcreateBin(), ["-s", "-L", "4G", "-n", snapLv, origin]));
-      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "lvm", live: opts.running, quiesced: frozen.quiesced, ...(frozen.quiesce_note ? { quiesce_note: frozen.quiesce_note } : {}), commands };
+      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "lvm", live: opts.running, ...(await createdSnapshot(frozen)), commands };
     }
     if (op === "revert") {
       await run(lvconvertBin(), ["--merge", snapPath]);
-      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "lvm", live: false, quiesced: false, commands };
+      return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "lvm", live: false, quiesced: false, external_id: approvedIdentity, commands };
     }
     await run(lvremoveBin(), ["-f", snapPath]);
     return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "lvm", live: opts.running, quiesced: false, commands };
@@ -252,11 +289,11 @@ export async function nativeSnapshotOp(
   const target = `${backend.dataset}@${snapName}`;
   if (op === "create") {
     const frozen = await withGuestFreeze(vm, opts.running, () => run(zfsBin(), ["snapshot", target]));
-    return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "zfs", live: opts.running, quiesced: frozen.quiesced, ...(frozen.quiesce_note ? { quiesce_note: frozen.quiesce_note } : {}), commands };
+    return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "zfs", live: opts.running, ...(await createdSnapshot(frozen)), commands };
   }
   if (op === "revert") {
     await run(zfsBin(), ["rollback", target]);
-    return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "zfs", live: false, quiesced: false, commands };
+    return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "zfs", live: false, quiesced: false, external_id: approvedIdentity, commands };
   }
   await run(zfsBin(), ["destroy", target]);
   return { ok: true, vm_id: vm.id, snapshot: snapName, op, backend: "zfs", live: opts.running, quiesced: false, commands };

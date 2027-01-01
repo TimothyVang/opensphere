@@ -381,8 +381,8 @@ export function TemplatesLibraryView({
             }}
           >
             <div className="field" style={{ minWidth: 210, flex: 1 }}>
-              <label>Source Virtual Machine</label>
-              <select
+              <label htmlFor="templates-library-view-source-virtual-machine">Source Virtual Machine</label>
+              <select id="templates-library-view-source-virtual-machine"
                 className="select"
                 value={selectedSourceVm ? String(selectedSourceVm.id) : ""}
                 onChange={(e) => setSourceVmId(e.target.value)}
@@ -395,8 +395,8 @@ export function TemplatesLibraryView({
               </select>
             </div>
             <div className="field" style={{ minWidth: 190, flex: 1 }}>
-              <label>Cloned Template Name</label>
-              <input
+              <label htmlFor="templates-library-view-cloned-template-name">Cloned Template Name</label>
+              <input id="templates-library-view-cloned-template-name"
                 className="input"
                 placeholder={
                   selectedSourceVm ? `${String(selectedSourceVm.name)}-template` : "golden-template"
@@ -506,16 +506,16 @@ export function TemplatesLibraryView({
                               }}
                             >
                               <div className="field">
-                                <label>VM Name</label>
-                                <input
+                                <label htmlFor="templates-library-view-vm-name">VM Name</label>
+                                <input id="templates-library-view-vm-name"
                                   className="input"
                                   value={tplDeployName}
                                   onChange={(e) => setTplDeployName(e.target.value)}
                                 />
                               </div>
                               <div className="field">
-                                <label>Target Datastore</label>
-                                <select
+                                <label htmlFor="templates-library-view-target-datastore">Target Datastore</label>
+                                <select id="templates-library-view-target-datastore"
                                   className="select"
                                   value={tplDeployDatastoreId}
                                   onChange={(e) => setTplDeployDatastoreId(e.target.value)}
@@ -528,8 +528,8 @@ export function TemplatesLibraryView({
                                 </select>
                               </div>
                               <div className="field">
-                                <label>Target Network</label>
-                                <select
+                                <label htmlFor="templates-library-view-target-network">Target Network</label>
+                                <select id="templates-library-view-target-network"
                                   className="select"
                                   value={tplDeployNetworkId}
                                   onChange={(e) => setTplDeployNetworkId(e.target.value)}
@@ -542,8 +542,8 @@ export function TemplatesLibraryView({
                                 </select>
                               </div>
                               <div className="field">
-                                <label>Guest Hostname (Customization)</label>
-                                <input
+                                <label htmlFor="templates-library-view-guest-hostname">Guest Hostname (Customization)</label>
+                                <input id="templates-library-view-guest-hostname"
                                   className="input mono"
                                   placeholder="optional, e.g. web-node-01"
                                   value={tplDeployHostname}
@@ -551,8 +551,8 @@ export function TemplatesLibraryView({
                                 />
                               </div>
                               <div className="field">
-                                <label>Notes</label>
-                                <input
+                                <label htmlFor="templates-library-view-notes">Notes</label>
+                                <input id="templates-library-view-notes"
                                   className="input"
                                   placeholder="Optional VM annotation"
                                   value={tplDeployNotes}
@@ -616,7 +616,7 @@ export function TemplatesLibraryView({
                 <th>Library</th>
                 <th>Type</th>
                 <th>Guest OS</th>
-                <th>Default Sizing</th>
+                <th>vCPU / RAM / Disk</th>
                 <th>Size</th>
                 <th></th>
               </tr>
@@ -702,16 +702,16 @@ export function TemplatesLibraryView({
                               }}
                             >
                               <div className="field">
-                                <label>VM Name</label>
-                                <input
+                                <label htmlFor="templates-library-view-item-vm-name">VM Name</label>
+                                <input id="templates-library-view-item-vm-name"
                                   className="input"
                                   value={itemDeployName}
                                   onChange={(e) => setItemDeployName(e.target.value)}
                                 />
                               </div>
                               <div className="field">
-                                <label>Target Host</label>
-                                <select
+                                <label htmlFor="templates-library-view-item-target-host">Target Host</label>
+                                <select id="templates-library-view-item-target-host"
                                   className="select"
                                   value={itemDeployHostId}
                                   onChange={(e) => handleChangeItemHost(e.target.value)}
@@ -724,8 +724,8 @@ export function TemplatesLibraryView({
                                 </select>
                               </div>
                               <div className="field">
-                                <label>Target Datastore</label>
-                                <select
+                                <label htmlFor="templates-library-view-item-target-datastore">Target Datastore</label>
+                                <select id="templates-library-view-item-target-datastore"
                                   className="select"
                                   value={itemDeployDatastoreId}
                                   onChange={(e) => setItemDeployDatastoreId(e.target.value)}
@@ -738,8 +738,8 @@ export function TemplatesLibraryView({
                                 </select>
                               </div>
                               <div className="field">
-                                <label>Target Network</label>
-                                <select
+                                <label htmlFor="templates-library-view-item-target-network">Target Network</label>
+                                <select id="templates-library-view-item-target-network"
                                   className="select"
                                   value={itemDeployNetworkId}
                                   onChange={(e) => setItemDeployNetworkId(e.target.value)}

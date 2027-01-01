@@ -54,8 +54,10 @@ import { hostEnterpriseMcpModule, hostEnterpriseRestHandler } from "./host-enter
 import { backupReposMcpModule, backupReposRestHandler } from "./backup-repos.js";
 import { pbsMcpModule, pbsRestHandler } from "../drivers/proxmox/pbs.js";
 import { backupGatewayMcpModule, backupGatewayRestHandler } from "./backup-gateway.js";
+import { fleetMcpModule, fleetRestHandler } from "./fleet-api.js";
 
 export const PARITY_MCP_MODULES: ParityMcpModule[] = [
+  fleetMcpModule,
   storageNetworkMcpModule,
   snapshotsMcpModule,
   monitoringMcpModule,
@@ -93,6 +95,7 @@ export const PARITY_MCP_MODULES: ParityMcpModule[] = [
 ];
 
 export const PARITY_REST_HANDLERS: ParityRestHandler[] = [
+  fleetRestHandler,
   storageNetworkRestHandler,
   snapshotsRestHandler,
   monitoringRestHandler,

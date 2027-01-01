@@ -617,7 +617,7 @@ test("Batch C P0/P1 regressions: SPEC-01 compute/LVM/PCI/PATCH/migration-409/SAT
       const snapCmds: string[][] = [];
       nativeSnapshotDeps.run = async (cmd, args) => {
         snapCmds.push([cmd, ...args]);
-        return { stdout: "", stderr: "" };
+        return { stdout: args.includes("lv_uuid") ? "fake-lv-uuid\n" : "", stderr: "" };
       };
       try {
         const sc = await nativeSnapshotOp(vmRec, "create", "s1", { running: false });

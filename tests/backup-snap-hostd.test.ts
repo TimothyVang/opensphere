@@ -106,6 +106,7 @@ test("hostd: RBD/ZFS snapshots use rbd snap / zfs snapshot argv with QGA fs-free
     calls.push({ cmd, args });
     log.push(`run:${path.basename(cmd)} ${args.join(" ")}`);
     if (args[0] === "snap" && args[1] === "ls") return { stdout: JSON.stringify([{ id: 4, name: "gold", size: 1, protected: "true" }]), stderr: "" };
+    if (args[0] === "get" && args.includes("guid")) return { stdout: "12345678\n", stderr: "" };
     return { stdout: "", stderr: "" };
   };
   backupStreamDeps.qemuImgBin = () => "qemu-img";
@@ -163,6 +164,7 @@ test("hostd: RBD/ZFS snapshots use rbd snap / zfs snapshot argv with QGA fs-free
   assert.deepEqual(calls.map((c) => c.args), [
     ["snap", "create", "pool1/vm-rbd-disk@gold"],
     ["snap", "protect", "pool1/vm-rbd-disk@gold"],
+    ["snap", "ls", "--format", "json", "pool1/vm-rbd-disk"],
   ]);
   calls.length = 0;
   r = await post("/host/v1/vms/vm-rbd/snapshots/gold/revert", {});
@@ -185,7 +187,8 @@ test("hostd: RBD/ZFS snapshots use rbd snap / zfs snapshot argv with QGA fs-free
   const zfsCreate = (await r.json()) as Record<string, unknown>;
   assert.equal(zfsCreate.backend, "zfs");
   assert.equal(zfsCreate.quiesced, true);
-  assert.deepEqual(log, ["qga:guest-fsfreeze-freeze", "run:zfs snapshot tank/vms/vm-zfs@pre-patch", "qga:guest-fsfreeze-thaw"]);
+  assert.deepEqual(log, ["qga:guest-fsfreeze-freeze", "run:zfs snapshot tank/vms/vm-zfs@pre-patch", "qga:guest-fsfreeze-thaw",
+    "run:zfs get -Hp -o value guid tank/vms/vm-zfs@pre-patch"]);
   r = await post("/host/v1/vms/vm-zfs/snapshots/pre-patch/revert", {});
   assert.equal(r.status, 409);
   calls.length = 0;

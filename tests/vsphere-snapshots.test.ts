@@ -597,7 +597,7 @@ test("vCenter snapshots driver: 3-level branching tree, memory/quiesce XML, remo
     transport,
     TEST_HOST,
     TEST_VM_SPEC,
-    "after-postgres",
+    { name: "after-postgres" },
     { remove_children: true },
   );
   assert.equal(delSubtree.ok, true, delSubtree.detail);
