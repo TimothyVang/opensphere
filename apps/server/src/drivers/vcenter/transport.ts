@@ -218,7 +218,10 @@ export function parseRetrievePropertiesXml(xml: string): ParsedSoapObject[] {
 }
 
 /** Sign-in answers from a host that has no vCenter REST API. Real ESXi 8 answers 400. */
-const NO_REST_STATUSES: ReadonlySet<number> = new Set([400, 404, 405, 501]);
+export const NO_REST_STATUSES: ReadonlySet<number> = new Set([400, 404, 405, 501]);
+
+/** The host finished a task and reported that it failed, as opposed to losing track of the task. */
+export class VcenterTaskError extends Error {}
 
 export class NoRestApiError extends Error {
   constructor(detail: string) {
@@ -627,7 +630,7 @@ export class VcenterTransport {
             localized !== null && localized.trim().length > 0
               ? xmlUnescape(localized).trim()
               : `vCenter task ${safeTaskId} failed`;
-          throw new Error(message);
+          throw new VcenterTaskError(message);
         }
 
         const remaining = deadline - Date.now();

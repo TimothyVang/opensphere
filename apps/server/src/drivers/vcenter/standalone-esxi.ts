@@ -15,7 +15,7 @@ import type {
   RemoteVmSummary,
   VmReconfigure,
 } from "../index.js";
-import { assertVcenterSafeId, VcenterTransport, xmlAllBlocks, xmlAttr, xmlEscape, xmlTag, xmlUnescape } from "./transport.js";
+import { assertVcenterSafeId, VcenterTaskError, VcenterTransport, xmlAllBlocks, xmlAttr, xmlEscape, xmlTag, xmlUnescape } from "./transport.js";
 import type { VcenterSoapSession } from "./types.js";
 
 export function isRestrictedFreeEsxiFault(err: unknown): boolean {
@@ -139,14 +139,18 @@ export async function listHostResources(
   return resources;
 }
 
-/** The requested datastore or network if the host has it; the usual default, else the host's first, if none was requested. */
+/** The requested datastore or network, looked up by id and then by name, if the host has it; the usual default, else the host's first, if none was requested. */
 async function resolveHostResource(
   soap: VcenterSoapSession,
   property: "datastore" | "network",
   requested: string | undefined,
+  requestedRef: string | undefined,
   usual: string,
 ): Promise<string> {
-  const names = (await listHostResources(soap, property)).map((resource) => resource.name);
+  const resources = await listHostResources(soap, property);
+  const byRef = requestedRef && resources.find((resource) => resource.ref === requestedRef);
+  if (byRef) return byRef.name;
+  const names = resources.map((resource) => resource.name);
   if (requested) {
     if (names.length > 0 && !names.includes(requested)) {
       throw new Error(`The host has no ${property} named "${requested}". It has: ${names.join(", ")}.`);
@@ -163,8 +167,8 @@ function datastoreName(path: string | undefined): string | undefined {
 export async function createStandaloneEsxiVm(transport: VcenterTransport, host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult> {
   try {
     return await transport.withSoap(host, async (soap) => {
-      const dsName = await resolveHostResource(soap, "datastore", datastoreName(vm.datastore_path), "datastore1");
-      const netName = await resolveHostResource(soap, "network", vm.network_name?.trim() || undefined, "VM Network");
+      const dsName = await resolveHostResource(soap, "datastore", datastoreName(vm.datastore_path), vm.datastore_ref, "datastore1");
+      const netName = await resolveHostResource(soap, "network", vm.network_name?.trim() || undefined, vm.network_ref, "VM Network");
       const diskKb = Math.max(1, Math.round(vm.disk_gb || 20)) * 1024 * 1024;
       const macXml = vm.mac_address
         ? `<vim25:addressType>manual</vim25:addressType><vim25:macAddress>${xmlEscape(vm.mac_address)}</vim25:macAddress>`
@@ -349,6 +353,7 @@ export async function cloneStandaloneEsxiVm(
       commands.push({ cmd: "SOAP", args: ["MakeDirectory", dstDir] });
 
       let cloneRef: string | undefined;
+      let registering = false;
       try {
         const copies: string[] = [];
         for (const [idx, disk] of disks.entries()) {
@@ -378,6 +383,7 @@ export async function cloneStandaloneEsxiVm(
           "CopyDatastoreFile_Task", srcVmx, dstVmx,
         );
 
+        registering = true;
         const registered = await runTask(
           `<vim25:RegisterVM_Task>` +
             `<vim25:_this type="Folder">ha-folder-vm</vim25:_this>` +
@@ -390,6 +396,7 @@ export async function cloneStandaloneEsxiVm(
         );
         cloneRef = extractTaskResultRef(registered);
         if (!cloneRef) throw new Error("The host registered the copy but did not return its id.");
+        registering = false;
 
         const removeDisks = disks.map(
           (disk) =>
@@ -434,16 +441,21 @@ export async function cloneStandaloneEsxiVm(
         );
       } catch (err) {
         // Unregister, never destroy: until the last step succeeds the copy can still name the source's disk files.
+        // Its directory is only deleted once the host is known not to have the copy registered.
         const leftovers: string[] = [];
         if (cloneRef) {
           await soap
             .call(`<vim25:UnregisterVM><vim25:_this type="VirtualMachine">${xmlEscape(cloneRef)}</vim25:_this></vim25:UnregisterVM>`)
-            .catch(() => leftovers.push(`VM ${cloneRef}`));
+            .catch(() => leftovers.push(`VM ${cloneRef}`, dstDir));
+        } else if (registering && !(err instanceof VcenterTaskError)) {
+          leftovers.push(`${dstDir} (the host may have registered ${targetVm.name} from it)`);
         }
-        await runTask(
-          `<vim25:DeleteDatastoreFile_Task><vim25:_this type="FileManager">${fileManager}</vim25:_this><vim25:name>${xmlEscape(dstDir)}</vim25:name></vim25:DeleteDatastoreFile_Task>`,
-          "DeleteDatastoreFile_Task", dstDir,
-        ).catch(() => leftovers.push(dstDir));
+        if (leftovers.length === 0) {
+          await runTask(
+            `<vim25:DeleteDatastoreFile_Task><vim25:_this type="FileManager">${fileManager}</vim25:_this><vim25:name>${xmlEscape(dstDir)}</vim25:name></vim25:DeleteDatastoreFile_Task>`,
+            "DeleteDatastoreFile_Task", dstDir,
+          ).catch(() => leftovers.push(dstDir));
+        }
         if (leftovers.length === 0) throw err;
         throw new Error(`${err instanceof Error ? err.message : String(err)} The unfinished copy could not be removed: ${leftovers.join(", ")}.`);
       }
@@ -560,7 +572,8 @@ export async function reconfigureStandaloneEsxiVm(
       }
       if (change.add_disk_gb !== undefined) {
         const slot = freeSlot(devices, [SCSI, SATA, NVME], "disk");
-        const dsName = await resolveHostResource(soap, "datastore", datastoreName(vm.datastore_path), "datastore1");
+        devices.push(`<controllerKey>${slot.controllerKey}</controllerKey><unitNumber>${slot.unitNumber}</unitNumber>`);
+        const dsName = await resolveHostResource(soap, "datastore", datastoreName(vm.datastore_path), vm.datastore_ref, "datastore1");
         const diskKb = Math.max(1, Math.round(change.add_disk_gb)) * 1024 * 1024;
         specParts.push(
           `<vim25:deviceChange>` +

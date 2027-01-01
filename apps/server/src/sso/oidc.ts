@@ -391,6 +391,13 @@ export class SsoService {
       BEGIN
         UPDATE users SET session_version = session_version + 1 WHERE id = NEW.id;
       END;
+      -- Tasks and audit entries of an MCP client carry "agent:<username>"; an account named like that could pass for one.
+      CREATE TRIGGER IF NOT EXISTS users_reserved_agent_prefix
+      BEFORE INSERT ON users
+      WHEN NEW.username LIKE 'agent:%'
+      BEGIN
+        SELECT RAISE(ABORT, 'Usernames cannot start with "agent:"');
+      END;
     `);
   }
 

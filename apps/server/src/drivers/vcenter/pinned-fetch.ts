@@ -44,8 +44,8 @@ function responseBody(res: http.IncomingMessage): ReadableStream<Uint8Array> {
   });
 }
 
-/** Opens a TLS socket and checks the pin before the caller can write any HTTP byte. */
-function connectPinned(url: URL, pin: string, signal: AbortSignal | null | undefined): Promise<tls.TLSSocket> {
+/** Opens a TLS socket and checks the (normalized) pin before the caller can write any HTTP byte. */
+export function connectPinned(url: URL, pin: string, signal?: AbortSignal | null): Promise<tls.TLSSocket> {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const { promise, resolve, reject } = Promise.withResolvers<tls.TLSSocket>();
   const socket = tls.connect({
@@ -121,8 +121,13 @@ async function requestPinned(url: URL, pin: string, init: RequestInit): Promise<
 export function createPinnedFetch(pinFor: PinLookup): typeof fetch {
   return async (input, init = {}) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    const stored = url.protocol === "https:" ? pinFor(endpointOf(url)) : null;
+    const stored = pinFor(endpointOf(url));
     if (stored) {
+      if (url.protocol !== "https:") {
+        throw new Error(
+          `${endpointOf(url)} has a pinned tls_fingerprint, so it is only reached over https, not ${url.protocol}//`,
+        );
+      }
       const pin = normalizeFingerprint(stored);
       if (!pin) throw new Error("Invalid tls_fingerprint: expected a SHA-256 fingerprint (AA:BB:... 32 bytes)");
       return requestPinned(url, pin, init);

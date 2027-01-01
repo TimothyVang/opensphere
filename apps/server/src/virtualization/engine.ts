@@ -42,6 +42,11 @@ interface ClusterHostdState {
   haOwners: Map<string, string>;
 }
 
+function hostUrl(address: string): URL | null {
+  const url = address.includes("://") ? address : `https://${address}`;
+  return URL.canParse(url) ? new URL(url) : null;
+}
+
 /** on/off/reset/suspend act on the virtual hardware; shutdown/reboot ask the guest OS (VMware Tools / guest agent). */
 export type PowerAction = "on" | "off" | "reset" | "suspend" | "shutdown" | "reboot";
 
@@ -49,7 +54,7 @@ export type PowerAction = "on" | "off" | "reset" | "suspend" | "shutdown" | "reb
 export type ConsoleBackend =
   | { kind: "simulated" }
   | { kind: "tcp"; url: string; source: string }
-  | { kind: "wss"; url: string; source: string }
+  | { kind: "wss"; url: string; source: string; pin?: string }
   | { kind: "unavailable"; reason: string };
 
 export interface VmRow {
@@ -351,17 +356,25 @@ export class FleetEngine {
   private shareHostPins(): void {
     const esxi = this.drivers.get("esxi-bridge");
     if (!(esxi instanceof EsxiBridgeAdapter)) return;
-    esxi.usePins((endpoint) => {
-      const pinned = this.db
-        .prepare("SELECT address, tls_fingerprint FROM hosts WHERE driver = 'esxi-bridge' AND tls_fingerprint IS NOT NULL")
-        .all();
-      for (const { address, tls_fingerprint } of pinned) {
-        if (typeof address !== "string" || typeof tls_fingerprint !== "string") continue;
-        const url = address.includes("://") ? address : `https://${address}`;
-        if (URL.canParse(url) && endpointOf(new URL(url)) === endpoint) return tls_fingerprint;
-      }
-      return null;
-    });
+    esxi.usePins((endpoint) => this.pinAt(endpoint));
+  }
+
+  private pinAt(endpoint: string): string | null {
+    const pins = new Set(this.pinnedHostsAt(endpoint).map((host) => host.pin));
+    if (pins.size > 1) throw new Error(`Enrolled hosts at ${endpoint} have different tls_fingerprint values; correct them first`);
+    const [pin] = pins;
+    return pin ?? null;
+  }
+
+  private pinnedHostsAt(endpoint: string): { id: string; name: string; pin: string }[] {
+    return this.db
+      .prepare("SELECT id, name, address, tls_fingerprint FROM hosts WHERE driver = 'esxi-bridge' AND tls_fingerprint IS NOT NULL")
+      .all()
+      .filter((host) => {
+        const url = hostUrl(String(host.address));
+        return url !== null && endpointOf(url) === endpoint;
+      })
+      .map((host) => ({ id: String(host.id), name: String(host.name), pin: String(host.tls_fingerprint) }));
   }
 
   /** Attach an external hypervisor task reference + durable checkpoint so HA failover or restart can resume polling. */
@@ -515,8 +528,6 @@ export class FleetEngine {
   }
 
   private toVmSpec(vm: VmRow): HypervisorVmSpec {
-    const ds = this.db.prepare("SELECT mount_path FROM datastores WHERE id = ?").get(vm.datastore_id) as { mount_path?: string } | undefined;
-    const net = this.db.prepare("SELECT name FROM networks WHERE id = ?").get(vm.network_id) as { name?: string } | undefined;
     return {
       id: vm.id,
       external_id: (vm as VmRow & { external_id?: string | null }).external_id ?? undefined,
@@ -526,9 +537,26 @@ export class FleetEngine {
       memory_mb: vm.memory_mb,
       disk_gb: vm.disk_gb,
       mac_address: vm.mac_address === UNKNOWN_MAC ? undefined : vm.mac_address, // let the host pick one; sync reads it back
-      network_name: vm.network_id?.startsWith("net-import-") ? undefined : net?.name, // a stand-in, not a network on the host
-      datastore_path: ds?.mount_path,
+      ...this.placementSpec(vm.datastore_id, vm.network_id),
       power_state: vm.power_state,
+    };
+  }
+
+  private placementSpec(
+    datastoreId: string,
+    networkId: string,
+  ): Pick<HypervisorVmSpec, "network_name" | "network_ref" | "datastore_path" | "datastore_ref"> {
+    const ds = this.db.prepare("SELECT mount_path, external_id FROM datastores WHERE id = ?").get(datastoreId) as
+      | { mount_path: string; external_id: string | null }
+      | undefined;
+    const net = networkId?.startsWith("net-import-") // a stand-in, not a network on the host
+      ? undefined
+      : (this.db.prepare("SELECT name, external_id FROM networks WHERE id = ?").get(networkId) as { name: string; external_id: string | null } | undefined);
+    return {
+      network_name: net?.name,
+      network_ref: net?.external_id ?? undefined,
+      datastore_path: ds?.mount_path,
+      datastore_ref: ds?.external_id ?? undefined,
     };
   }
 
@@ -1389,7 +1417,11 @@ export class FleetEngine {
       return { kind: "unavailable", reason };
     }
     if (!ep.live_executed || !ep.uri) return { kind: "unavailable", reason: ep.detail };
-    if (ep.protocol === "wss") return { kind: "wss", url: ep.uri, source: `${host.driver} ${ep.host}` };
+    if (ep.protocol === "wss") {
+      const url = hostUrl(ep.uri);
+      const pin = url && this.pinAt(endpointOf(url));
+      return { kind: "wss", url: ep.uri, source: `${host.driver} ${ep.host}`, ...(pin && { pin }) };
+    }
     if (ep.protocol === "vnc" || ep.protocol === "rfb") {
       if (ep.host === "127.0.0.1" && ep.uri.startsWith("rfb://")) return { kind: "unavailable", reason: ep.detail };
       return { kind: "tcp", url: `tcp://${ep.host}:${ep.port}`, source: `${host.driver} ${ep.host}` };
@@ -1584,8 +1616,6 @@ export class FleetEngine {
     const powerState = input.power_on ? "poweredOn" : "poweredOff";
     const net = this.db.prepare("SELECT cidr, isolated FROM networks WHERE id = ?").get(input.network_id) as { cidr: string; isolated: number } | undefined;
     const ip = powerState === "poweredOn" && net && !net.isolated ? this.allocateIp(net.cidr) : null;
-    const ds = this.db.prepare("SELECT mount_path FROM datastores WHERE id = ?").get(input.datastore_id) as { mount_path?: string } | undefined;
-    const netRow = this.db.prepare("SELECT name FROM networks WHERE id = ?").get(input.network_id) as { name?: string } | undefined;
 
     const vmSpec: HypervisorVmSpec = {
       id,
@@ -1595,8 +1625,7 @@ export class FleetEngine {
       memory_mb: input.memory_mb ?? 4096,
       disk_gb: input.disk_gb ?? 40,
       mac_address: mac,
-      network_name: input.network_id.startsWith("net-import-") ? undefined : netRow?.name,
-      datastore_path: ds?.mount_path,
+      ...this.placementSpec(input.datastore_id, input.network_id),
       power_state: powerState,
     };
 
@@ -2308,9 +2337,9 @@ export class FleetEngine {
     }
     const safeName = assertSafeIdentifier(input.name, "host name");
     const safeAddress = assertSafeHostAddress(input.address, "host address");
-    const pin = this.checkHostPin(input.tls_fingerprint, input.driver);
-    const cluster = this.db.prepare("SELECT id FROM clusters WHERE id = ?").get(input.cluster_id);
-    if (!cluster) throw new Error(`Cluster ${input.cluster_id} not found`);
+    const pin = this.checkHostPin(input.tls_fingerprint, { id: null, driver: input.driver, address: safeAddress });
+    const cluster = this.db.prepare("SELECT id FROM clusters WHERE id = ?").get(input.cluster_id ?? null);
+    if (!cluster) throw new Error(input.cluster_id ? `Cluster ${input.cluster_id} not found` : "cluster_id is required");
 
     const id = `host-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
@@ -2341,19 +2370,30 @@ export class FleetEngine {
     return host;
   }
 
-  private checkHostPin(fingerprint: string | null | undefined, driver: string): string | null {
+  private checkHostPin(
+    fingerprint: string | null | undefined,
+    host: { id: string | null; driver: string; address: string },
+  ): string | null {
     if (!fingerprint) return null;
-    if (driver !== "esxi-bridge") throw new Error(`tls_fingerprint is only used by esxi-bridge hosts, not ${driver}`);
+    if (host.driver !== "esxi-bridge") throw new Error(`tls_fingerprint is only used by esxi-bridge hosts, not ${host.driver}`);
     const pin = normalizeFingerprint(fingerprint);
     if (!pin) throw new Error("Invalid tls_fingerprint: expected a SHA-256 fingerprint (AA:BB:... 32 bytes)");
+    const url = hostUrl(host.address);
+    if (url?.protocol !== "https:") throw new Error(`tls_fingerprint needs an https address, not ${host.address}`);
+    const other = this.pinnedHostsAt(endpointOf(url)).find((row) => row.id !== host.id && row.pin !== pin);
+    if (other) {
+      throw new Error(
+        `Host ${other.name} already pins a different tls_fingerprint for ${endpointOf(url)}; clear that one first, then set the new one on both`,
+      );
+    }
     return pin;
   }
 
   /** Replaces the pinned certificate fingerprint after a host's certificate changed; null goes back to normal checks. */
   setHostFingerprint(hostId: string, fingerprint: string | null, actor: string) {
-    const host = this.db.prepare("SELECT name, driver FROM hosts WHERE id = ?").get(hostId);
+    const host = this.db.prepare("SELECT name, driver, address FROM hosts WHERE id = ?").get(hostId);
     if (!host) throw new Error(`Host ${hostId} not found`);
-    const pin = this.checkHostPin(fingerprint, String(host.driver));
+    const pin = this.checkHostPin(fingerprint, { id: hostId, driver: String(host.driver), address: String(host.address) });
     this.db.prepare("UPDATE hosts SET tls_fingerprint = ? WHERE id = ?").run(pin, hostId);
     this.sso.recordAudit(actor, "host.fingerprint", hostId, "success", { name: host.name, tls_fingerprint: pin });
     const updated = this.db.prepare("SELECT * FROM hosts WHERE id = ?").get(hostId);

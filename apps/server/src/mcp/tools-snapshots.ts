@@ -131,7 +131,7 @@ const SNAPSHOT_MCP_TOOLS: McpToolDef[] = [
     name: "opensphere_delete_all_snapshots",
     title: "Delete all VM snapshots",
     description:
-      "Delete every snapshot of a VM and merge their changes into its base disks. The VM keeps its current state, but you can no longer go back to an earlier one. To delete one snapshot use opensphere_delete_vm_snapshot. Supports dry_run=true.",
+      "Delete every snapshot of a VM. Their changes are merged into its base disks unless consolidate is false. The VM keeps its current state, but you can no longer go back to an earlier one. To delete one snapshot use opensphere_delete_vm_snapshot. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: true,

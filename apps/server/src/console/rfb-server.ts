@@ -7,9 +7,13 @@
  * MIT License.
  */
 import net from "node:net";
+import type { TLSSocket } from "node:tls";
 import zlib from "node:zlib";
 import { WebSocket as WsClient, type WebSocket } from "ws";
+import { connectPinned } from "../drivers/vcenter/pinned-fetch.js";
 import type { ConsoleBackend, VmRow } from "../virtualization/engine.js";
+
+type WssBackend = Extract<ConsoleBackend, { kind: "wss" }>;
 
 const WIDTH = 800;
 const HEIGHT = 500;
@@ -730,9 +734,10 @@ function bridgeTcp(ws: WebSocket, url: string, pending: Buffer[], setLiveInput: 
 /**
  * Byte-for-byte bridge to an ESXi WEBMKS ticket (`wss://<esxi>/ticket/<id>`, subprotocol `binary`).
  * ESXi answers with standard RFB 3.8, so the browser's RFB client negotiates with the real guest display directly.
- * TLS is verified against the system store plus NODE_EXTRA_CA_CERTS (the vCenter VMCA root).
+ * TLS is verified against the host's pinned fingerprint when it has one, otherwise against the system store plus
+ * NODE_EXTRA_CA_CERTS (the vCenter VMCA root).
  */
-function bridgeWss(ws: WebSocket, url: string, pending: Buffer[], setLiveInput: (input: LiveInput) => void, refetch?: () => Promise<ConsoleBackend>, viewOnly = false): void {
+function bridgeWss(ws: WebSocket, backend: WssBackend, pending: Buffer[], setLiveInput: (input: LiveInput) => void, refetch?: () => Promise<ConsoleBackend>, viewOnly = false): void {
   const filter = viewOnly ? new RfbViewOnlyFilter() : null;
   const queue: Buffer[] = [];
   for (const m of pending) {
@@ -744,8 +749,41 @@ function bridgeWss(ws: WebSocket, url: string, pending: Buffer[], setLiveInput: 
   let gotData = false;
   let retried = false;
   const redact = (s: string) => s.replace(/\/ticket\/[^\s/?"']+/g, "/ticket/<redacted>");
-  const connect = (target: string) => {
-    const sock = new WsClient(target, ["binary"], { handshakeTimeout: 10_000, perMessageDeflate: false });
+  let attempt = 0;
+  const connect = async ({ url, pin }: WssBackend) => {
+    const current = ++attempt;
+    const fail = (why: string, code: number, reason: string) => {
+      if (current !== attempt) return;
+      attempt++;
+      if (!gotData && !retried && refetch && ws.readyState === ws.OPEN) {
+        retried = true;
+        console.warn(`[console] hypervisor socket ${why} before data; retrying with a new ticket`);
+        void refetch()
+          .then((b) => (b.kind === "wss" && ws.readyState === ws.OPEN ? connect(b) : ws.readyState === ws.OPEN && ws.close(1011, "Hypervisor console unreachable")))
+          .catch(() => ws.readyState === ws.OPEN && ws.close(1011, "Hypervisor console unreachable"));
+        return;
+      }
+      if (!gotData) console.warn(`[console] hypervisor socket ${why} before data`);
+      if (ws.readyState === ws.OPEN) ws.close(code, reason);
+    };
+    let pinned: TLSSocket | undefined;
+    if (pin) {
+      try {
+        pinned = await connectPinned(new URL(url), pin);
+      } catch (err) {
+        fail(`error: ${redact(err instanceof Error ? err.message : String(err))}`, 1011, "Hypervisor console unreachable");
+        return;
+      }
+      if (ws.readyState !== ws.OPEN) {
+        pinned.destroy();
+        return;
+      }
+    }
+    const sock = new WsClient(url, ["binary"], {
+      handshakeTimeout: 10_000,
+      perMessageDeflate: false,
+      ...(pinned && { createConnection: () => pinned }),
+    });
     sock.binaryType = "nodebuffer";
     up = sock;
     sock.on("open", () => {
@@ -755,19 +793,6 @@ function bridgeWss(ws: WebSocket, url: string, pending: Buffer[], setLiveInput: 
       gotData = true;
       if (ws.readyState === ws.OPEN) ws.send(data);
     });
-    const fail = (why: string, code: number, reason: string) => {
-      if (up !== sock) return;
-      if (!gotData && !retried && refetch && ws.readyState === ws.OPEN) {
-        retried = true;
-        console.warn(`[console] hypervisor socket ${why} before data; retrying with a new ticket`);
-        void refetch()
-          .then((b) => (b.kind === "wss" && ws.readyState === ws.OPEN ? connect(b.url) : ws.readyState === ws.OPEN && ws.close(1011, "Hypervisor console unreachable")))
-          .catch(() => ws.readyState === ws.OPEN && ws.close(1011, "Hypervisor console unreachable"));
-        return;
-      }
-      if (!gotData) console.warn(`[console] hypervisor socket ${why} before data`);
-      if (ws.readyState === ws.OPEN) ws.close(code, reason);
-    };
     sock.on("close", (c: number) => fail(`closed (${c})`, 1000, "Hypervisor console closed"));
     sock.on("error", (e: Error) => fail(`error: ${redact(e.message)}`, 1011, "Hypervisor console unreachable"));
   };
@@ -778,7 +803,7 @@ function bridgeWss(ws: WebSocket, url: string, pending: Buffer[], setLiveInput: 
     else queue.push(out);
   });
   ws.on("close", () => up?.close());
-  connect(url);
+  void connect(backend);
 }
 
 /**
@@ -824,7 +849,7 @@ export function attachRfbConsoleSession(
     .then((b) => {
       ws.off("message", hold);
       if (ws.readyState !== ws.OPEN) return;
-      if (b.kind === "wss") bridgeWss(ws, b.url, pending, setLiveInput, refetchBackend, viewOnly);
+      if (b.kind === "wss") bridgeWss(ws, b, pending, setLiveInput, refetchBackend, viewOnly);
       else if (b.kind === "tcp") bridgeTcp(ws, b.url, pending, setLiveInput, viewOnly);
       else attachBuiltinConsole(ws, getVm, initialVm, username, b.kind === "unavailable" ? b.reason : null, pending, viewOnly);
     });

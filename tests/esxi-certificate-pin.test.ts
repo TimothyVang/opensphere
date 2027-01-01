@@ -1,14 +1,18 @@
 /** A self-signed ESXi host is reachable only with its pinned certificate fingerprint. */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { once } from "node:events";
 import https from "node:https";
 import test from "node:test";
 
+import { WebSocket, WebSocketServer } from "ws";
+
+import { attachRfbConsoleSession } from "../apps/server/src/console/rfb-server.js";
 import { OpenSphereDB } from "../apps/server/src/db/database.js";
 import { createPinnedFetch } from "../apps/server/src/drivers/vcenter/pinned-fetch.js";
 import { SsoService } from "../apps/server/src/sso/oidc.js";
 import { createRootCaCertificate } from "../apps/server/src/sso/pki.js";
-import { FleetEngine } from "../apps/server/src/virtualization/engine.js";
+import { FleetEngine, type VmRow } from "../apps/server/src/virtualization/engine.js";
 
 interface SeenRequest {
   method: string;
@@ -42,6 +46,7 @@ async function startSelfSignedServer() {
     endpoint: `127.0.0.1:${address.port}`,
     fingerprint: new crypto.X509Certificate(ca.record.pem_cert).fingerprint256,
     seen,
+    server,
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -83,6 +88,80 @@ test("a wrong pin or a missing pin fails before credentials are sent", async () 
   } finally {
     esxi.close();
   }
+});
+
+test("a pinned endpoint is never reached over plain http", async () => {
+  const pinned = createPinnedFetch((endpoint) => (endpoint === "esxi.example:443" ? "AB".repeat(32) : null));
+  await assert.rejects(pinned("http://esxi.example/api/session"), /only reached over https/);
+});
+
+test("the live console trusts the pinned certificate and no other", async () => {
+  const esxi = await startSelfSignedServer();
+  const upgrades: string[] = [];
+  const display = new WebSocketServer({ server: esxi.server });
+  display.on("connection", (socket, req) => {
+    upgrades.push(req.url ?? "");
+    socket.send(Buffer.from("RFB 003.008\n"));
+  });
+  const db = new OpenSphereDB(":memory:");
+  const vm = db.sqlite.prepare("SELECT * FROM vms LIMIT 1").get();
+  assert.ok(vm);
+  const consoleServer = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await once(consoleServer, "listening");
+  const open = async (pin: string) => {
+    consoleServer.removeAllListeners("connection");
+    consoleServer.on("connection", (ws) =>
+      attachRfbConsoleSession(
+        ws,
+        () => vm as unknown as VmRow,
+        "admin",
+        Promise.resolve({ kind: "wss", url: `wss://${esxi.endpoint}/ticket/abc`, source: "esxi", pin }),
+      ),
+    );
+    const address = consoleServer.address();
+    assert.ok(address && typeof address === "object");
+    const browser = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    const { promise, resolve } = Promise.withResolvers<string>();
+    browser.once("message", (data) => resolve(String(data)));
+    browser.once("close", (code) => resolve(`closed ${code}`));
+    const result = await promise;
+    browser.terminate();
+    return result;
+  };
+  try {
+    assert.equal(await open(esxi.fingerprint), "RFB 003.008\n");
+    assert.deepEqual(upgrades, ["/ticket/abc"]);
+    assert.equal(await open("AB".repeat(32)), "closed 1011");
+    assert.equal(upgrades.length, 1, "the ticket is not sent to a server with another certificate");
+  } finally {
+    consoleServer.close();
+    display.close();
+    db.close();
+    esxi.close();
+  }
+});
+
+test("enrolment refuses a pin on an http address and two different pins for one endpoint", () => {
+  const db = new OpenSphereDB(":memory:");
+  const fleet = new FleetEngine(db.sqlite, new SsoService(db.sqlite));
+  const cluster = db.sqlite.prepare("SELECT id FROM clusters LIMIT 1").get();
+  assert.ok(cluster);
+  const enrol = (name: string, address: string, tls_fingerprint?: string) => {
+    const host = fleet.registerHost(
+      { cluster_id: String(cluster.id), name, address, driver: "esxi-bridge", tls_fingerprint },
+      "admin",
+    );
+    assert.ok(host);
+    return String(host.id);
+  };
+  assert.throws(() => enrol("plain", "http://esxi.example", "AB".repeat(32)), /needs an https address/);
+  const first = enrol("one", "esxi.example", "AB".repeat(32));
+  enrol("same-pin", "https://esxi.example:443", "AB".repeat(32));
+  assert.throws(() => enrol("two", "https://esxi.example:443", "CD".repeat(32)), /already pins a different/);
+  const unpinned = enrol("three", "esxi.example");
+  assert.throws(() => fleet.setHostFingerprint(unpinned, "CD".repeat(32), "admin"), /already pins a different/);
+  assert.throws(() => fleet.setHostFingerprint(first, "CD".repeat(32), "admin"), /Host same-pin already pins/);
+  db.close();
 });
 
 test("a fingerprint stored on an enrolled host is used by the ESXi adapter and can be replaced", async () => {

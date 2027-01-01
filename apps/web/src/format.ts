@@ -28,11 +28,11 @@ export function modShortcut(key: string): string {
   return MAC_KEYS ? `⌘${key}` : `Ctrl ${key}`;
 }
 
-/** CPU or memory use of a VM in percent, or null when its host does not report it (a running VM never uses 0 memory). */
+/** CPU or memory use of a VM in percent, or null when its host does not report it. A running VM never uses 0 memory, but may idle at 0 CPU. */
 export function vmUsage(vm: Record<string, unknown>, key: "cpu_usage_pct" | "memory_usage_pct"): number | null {
   const value = vm[key];
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  return vm.power_state === "poweredOn" && vm.memory_usage_pct === 0 ? null : value;
+  return vm.power_state === "poweredOn" && value === 0 && vm.memory_usage_pct === 0 ? null : value;
 }
 
 export function vmUsageText(vm: Record<string, unknown>, key: "cpu_usage_pct" | "memory_usage_pct"): string {

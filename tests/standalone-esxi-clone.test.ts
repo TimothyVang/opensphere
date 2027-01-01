@@ -11,6 +11,7 @@ import { getVmHardwareAndOptions } from "../apps/server/src/drivers/vcenter/vm-h
 import { SsoService } from "../apps/server/src/sso/oidc.js";
 import { FleetEngine } from "../apps/server/src/virtualization/engine.js";
 import { randomVmMac } from "../apps/server/src/virtualization/mac.js";
+import { vmUsage } from "../apps/web/src/format.js";
 
 const host: HypervisorHost = { id: "h", name: "esxi", address: "192.0.2.50", driver: "esxi-bridge", credentials: { username: "root", password: "pw" } };
 const web: HypervisorVmSpec = { id: "v1", external_id: "1", name: "web", guest_os: "Ubuntu", vcpus: 1, memory_mb: 512, disk_gb: 2, mac_address: "00:50:56:01:02:03" };
@@ -28,7 +29,9 @@ const devices =
   `<addressType>manual</addressType><macAddress>00:50:56:01:02:03</macAddress></VirtualDevice>` +
   `<VirtualDevice xsi:type="VirtualIDEController"><key>200</key></VirtualDevice>`;
 
-function fakeEsxi(options: { powerState?: string; fail?: string; fault?: string; sessionStatus?: number } = {}) {
+function fakeEsxi(
+  options: { powerState?: string; fail?: string | string[]; fault?: string; sessionStatus?: number; devices?: string; registerTask?: "error" | "lost" } = {},
+) {
   const calls: { op: string; body: string }[] = [];
   const reply = (body: string, status = 200) => new Response(body, { status, headers: { "set-cookie": "vmware_soap_session=x; Path=/" } });
   const fetchFn = async (input: string | URL, init?: RequestInit): Promise<Response> => {
@@ -37,7 +40,7 @@ function fakeEsxi(options: { powerState?: string; fail?: string; fault?: string;
     const body = String(init?.body ?? "");
     const op = /<soapenv:Body><vim25:(\w+)/.exec(body)?.[1] ?? "";
     calls.push({ op, body });
-    if (op === options.fail) {
+    if ([options.fail].flat().includes(op)) {
       return reply(`<soapenv:Fault><faultstring>${options.fault}</faultstring><detail><${options.fault}Fault xsi:type="${options.fault}"/></detail></soapenv:Fault>`, 500);
     }
     if (op === "RetrieveServiceContent") {
@@ -54,6 +57,11 @@ function fakeEsxi(options: { powerState?: string; fail?: string; fault?: string;
       const objects = (type: string, ref: string, props: string) => reply(`<objects><obj type="${type}">${ref}</obj>${props}</objects>`);
       const prop = (name: string, val: string) => `<propSet><name>${name}</name><val>${val}</val></propSet>`;
       if (body.includes("<vim25:type>Task</vim25:type>")) {
+        if (options.registerTask && calls.at(-2)?.op === "RegisterVM_Task") {
+          return options.registerTask === "error"
+            ? objects("Task", "t", prop("info.state", "error") + prop("info.error", "<localizedMessage>The name is taken</localizedMessage>"))
+            : reply("<soapenv:Fault><faultstring>The session is not authenticated</faultstring></soapenv:Fault>", 500);
+        }
         return objects("Task", "t", prop("info.state", "success") + `<propSet><name>info.result</name><val type="VirtualMachine">2</val></propSet>`);
       }
       if (body.includes("<vim25:type>HostSystem</vim25:type>")) {
@@ -67,7 +75,7 @@ function fakeEsxi(options: { powerState?: string; fail?: string; fault?: string;
       }
       if (body.includes("<vim25:type>Datastore</vim25:type>")) return objects("Datastore", "ds-1", prop("name", "datastore1") + prop("summary.type", "VMFS") + prop("summary.capacity", "73014444032") + prop("summary.freeSpace", "70866960384"));
       return objects("VirtualMachine", "1",
-        prop("config.files.vmPathName", "[datastore1] web/web.vmx") + prop("config.hardware.device", devices) +
+        prop("config.files.vmPathName", "[datastore1] web/web.vmx") + prop("config.hardware.device", options.devices ?? devices) +
           prop("runtime.powerState", options.powerState ?? "poweredOff") +
           prop("summary.quickStats.overallCpuUsage", "320") + prop("summary.runtime.maxCpuUsage", "3200") +
           prop("summary.quickStats.guestMemoryUsage", "128") + prop("summary.config.memorySizeMB", "512"));
@@ -132,6 +140,32 @@ test("a clone that fails after it was registered is unregistered, never destroye
   assert.match(cleanup ?? "", /<vim25:name>\[datastore1\] web-copy</);
 });
 
+test("a clone's files are kept while the host may still have it registered", async () => {
+  const lost = fakeEsxi({ registerTask: "lost" });
+  const unknown = await lost.adapter.cloneVm(host, web, copy);
+  assert.equal(unknown.ok, false);
+  assert.equal(lost.sent("DeleteDatastoreFile_Task").length, 0);
+  assert.match(unknown.detail, /could not be removed: \[datastore1\] web-copy/);
+
+  const stuck = fakeEsxi({ fail: ["ReconfigVM_Task", "UnregisterVM"], fault: "InvalidState" });
+  const registered = await stuck.adapter.cloneVm(host, web, copy);
+  assert.equal(registered.ok, false);
+  assert.equal(stuck.sent("DeleteDatastoreFile_Task").length, 0);
+  assert.match(registered.detail, /could not be removed: VM 2, \[datastore1\] web-copy/);
+
+  const refused = fakeEsxi({ registerTask: "error" });
+  assert.match((await refused.adapter.cloneVm(host, web, copy)).detail, /The name is taken/);
+  assert.equal(refused.sent("DeleteDatastoreFile_Task").length, 1, "a registration the host refused leaves nothing behind");
+});
+
+test("a disk and a CD drive added together on one SATA controller get different slots", async () => {
+  const { adapter, sent } = fakeEsxi({ devices: `<VirtualDevice xsi:type="VirtualAHCIController"><key>15000</key></VirtualDevice>` });
+  const result = await adapter.reconfigureVm(host, web, { add_disk_gb: 1, cdrom_iso: "[datastore1] iso/tools.iso" });
+  assert.equal(result.ok, true, result.detail);
+  const slots = [...(sent("ReconfigVM_Task")[0] ?? "").matchAll(/controllerKey>(\d+)<\/vim25:controllerKey><vim25:unitNumber>(\d+)</g)];
+  assert.deepEqual(slots.map((slot) => [slot[1], slot[2]]), [["15000", "0"], ["15000", "1"]]);
+});
+
 test("a new VM uses a network the host really has, and an unknown one is named in the error", async () => {
   const { adapter, sent } = fakeEsxi();
   const created = await adapter.createVm(host, { ...web, external_id: undefined });
@@ -172,6 +206,23 @@ test("mounting an ISO that is not on the datastore fails before anything changes
   assert.equal(result.ok, false);
   assert.match(result.detail, /ISO not found on the datastore/);
   assert.equal(sent("ReconfigVM_Task").length, 0);
+});
+
+test("a new VM and a new disk go to the datastore and network picked, whatever name OpenSphere stores for them", async () => {
+  // What a sync stores: ESXi mounts datastores by id, and a second host's network gets the host's name added.
+  const stored = { datastore_path: "/vmfs/volumes/6b37ce70-a3b59bcc/", datastore_ref: "ds-1", network_name: "Lab LAN (esxi2)", network_ref: "HaNetwork-Lab LAN" };
+  const { adapter, sent } = fakeEsxi();
+  const created = await adapter.createVm(host, { ...copy, ...stored });
+  assert.equal(created.ok, true, created.detail);
+  assert.match(sent("CreateVM_Task")[0]!, /\[datastore1\]/);
+  assert.match(sent("CreateVM_Task")[0]!, /<vim25:deviceName>Lab LAN</);
+  const grown = await adapter.reconfigureVm(host, { ...web, ...stored }, { add_disk_gb: 1 });
+  assert.equal(grown.ok, true, grown.detail);
+  assert.match(sent("ReconfigVM_Task")[0]!, /<vim25:fileName>\[datastore1\]</);
+
+  const other = await adapter.createVm(host, { ...copy, datastore_path: "/vmfs/volumes/other/", datastore_ref: "ds-9" });
+  assert.equal(other.ok, false);
+  assert.match(other.detail, /no datastore named "other"\. It has: datastore1/);
 });
 
 test("a VM whose MAC address is not known yet is created without one, so the host picks it", async () => {
@@ -228,6 +279,36 @@ test("a refused vCenter sign-in is an error, not taken for a standalone ESXi", a
   const { transport } = fakeEsxi({ sessionStatus: 401 });
   await assert.rejects(listRemoteDatastores(transport, host), /authentication failed/);
   await assert.rejects(listVcenterStoragePolicies(transport, host), /authentication failed/);
+});
+
+test("a vCenter that fails halfway is not sent the change again as if it were a standalone ESXi", async () => {
+  const requests: string[] = [];
+  const adapter = new EsxiBridgeAdapter(undefined, async (input: string | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    requests.push(`${init?.method} ${path}`);
+    if (path === "/api/session") return new Response(init?.method === "POST" ? `"token"` : null, { status: init?.method === "POST" ? 201 : 204 });
+    return new Response(null, { status: path.endsWith("/hardware/memory") ? 503 : 204 });
+  });
+  const result = await adapter.reconfigureVm(host, { ...web, external_id: "vm-7" }, { vcpus: 2, memory_mb: 1024 });
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /memory/);
+  assert.equal(requests.filter((request) => request.startsWith("PATCH")).length, 2);
+  assert.ok(!requests.some((request) => request.endsWith("/sdk")), requests.join(", "));
+});
+
+test("CPU use is shown when only the guest memory figure is missing", () => {
+  const vm = { power_state: "poweredOn", cpu_usage_pct: 20, memory_usage_pct: 0 };
+  assert.equal(vmUsage(vm, "cpu_usage_pct"), 20);
+  assert.equal(vmUsage(vm, "memory_usage_pct"), null);
+  assert.equal(vmUsage({ ...vm, cpu_usage_pct: 0 }, "cpu_usage_pct"), null);
+  assert.equal(vmUsage({ ...vm, cpu_usage_pct: 0, memory_usage_pct: 8 }, "cpu_usage_pct"), 0);
+});
+
+test("no account can take the name an MCP client's tasks are recorded under", () => {
+  const sso = new SsoService(new OpenSphereDB(":memory:").sqlite);
+  const account = { email: "x@test.local", display_name: "X", password: "Spoofing-Pass1!", role: "ReadOnly" as const };
+  assert.throws(() => sso.createUser({ ...account, username: "agent:operator" }, "admin"), /cannot start with "agent:"/);
+  assert.equal(sso.createUser({ ...account, username: "agent-smith" }, "admin").username, "agent-smith");
 });
 
 test("a long console message is wrapped without losing text", () => {

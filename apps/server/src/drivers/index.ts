@@ -12,7 +12,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { recordDriverOpMetric } from "../observability/metrics.js";
 import { createPinnedFetch, type PinLookup } from "./vcenter/pinned-fetch.js";
-import { VcenterTransport } from "./vcenter/transport.js";
+import { NO_REST_STATUSES, NoRestApiError, VcenterTransport } from "./vcenter/transport.js";
 import { listVcenterRelocateTargets, relocateVcenterVm, type VcenterRelocateTargets } from "./vcenter/relocate.js";
 import {
   acquireStandaloneWebMksTicket,
@@ -138,6 +138,9 @@ export interface HypervisorVmSpec {
   mac_address?: string;
   network_name?: string;
   datastore_path?: string;
+  /** The host's own ids for the two above. Names can differ: a second host's "VM Network" is stored as "VM Network (host2)". */
+  network_ref?: string;
+  datastore_ref?: string;
   power_state?: string;
   disks?: HypervisorVmDiskSpec[];
   evc_mode?: string | null;
@@ -1446,9 +1449,6 @@ export class HyperVAdapter implements HypervisorAdapter {
 /** Sends one vim25 SOAP body in a logged-in session; `collector` is that server's property collector. */
 type SoapCall = ((body: string) => Promise<string>) & { collector: string };
 
-/** Error text that means the host has no vCenter REST API: a standalone ESXi answers the sign-in with HTTP 400 or 404. */
-const NO_REST_API = /HTTP (404|405|501|503)|\/api\/session/i;
-
 export class EsxiBridgeAdapter implements HypervisorAdapter {
   readonly kind: DriverKind = "esxi-bridge";
   private readonly runner: CommandRunner;
@@ -1503,7 +1503,8 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
-      throw new Error(`vCenter /api/session authentication failed with HTTP ${res.status}`);
+      const detail = `vCenter /api/session authentication failed with HTTP ${res.status}`;
+      throw NO_REST_STATUSES.has(res.status) ? new NoRestApiError(detail) : new Error(detail);
     }
     const text = (await res.text()).trim();
     if (!text) return null;
@@ -1645,12 +1646,10 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Standalone ESXi hosts expose /sdk (vim25 SOAP) with no /api/session REST API
-      if (NO_REST_API.test(msg)) {
+      if (err instanceof NoRestApiError) {
         const soapProbe = await probeStandaloneEsxi(this.transport, host);
-        if (soapProbe.reachable) {
-          recordDriverOpMetric(this.kind, "probe", "success");
-          return soapProbe;
-        }
+        recordDriverOpMetric(this.kind, "probe", soapProbe.reachable ? "success" : "error");
+        return soapProbe;
       }
       recordDriverOpMetric(this.kind, "probe", "error");
       return {
@@ -1680,7 +1679,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (NO_REST_API.test(msg)) {
+      if (err instanceof NoRestApiError) {
         const soapVms = await listStandaloneEsxiVms(this.transport, host);
         recordDriverOpMetric(this.kind, "listHostVms", "success");
         return soapVms;
@@ -1901,7 +1900,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       };
     });
     } catch (err) {
-      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
+      if (err instanceof NoRestApiError) {
         return createStandaloneEsxiVm(this.transport, host, vm);
       }
       throw err;
@@ -1924,7 +1923,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
         return { ok: false, detail: `vCenter power ${verb} ${ref} failed: ${err}` };
       });
     } catch (err) {
-      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
+      if (err instanceof NoRestApiError) {
         return powerStandaloneEsxiVm(this.transport, host, vm, action);
       }
       throw err;
@@ -1956,7 +1955,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       };
     });
     } catch (err) {
-      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
+      if (err instanceof NoRestApiError) {
         return cloneStandaloneEsxiVm(this.transport, host, sourceVm, targetVm);
       }
       throw err;
@@ -2072,7 +2071,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       return r.ok ? ((await r.json()) as Array<{ name: string }>).map((d) => d.name) : [];
     }).catch((err: unknown) => {
       // A standalone host has no REST API and one fixed datacenter.
-      if (err instanceof Error && NO_REST_API.test(err.message)) return ["ha-datacenter"];
+      if (err instanceof NoRestApiError) return ["ha-datacenter"];
       throw err;
     });
     return this.withSoap(host, async (_call, fileStatus) => {
@@ -2295,7 +2294,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       return { ok: true, driver: this.kind, operation: "reconfigureVm", live_executed: true, dry_run: false, commands, detail: `vCenter reconfigured ${ref}: ${done.join(", ")}` };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (NO_REST_API.test(msg)) {
+      if (err instanceof NoRestApiError) {
         const remaining: VmReconfigure = {
           ...(done.includes("rename") ? {} : change.name !== undefined ? { name: change.name } : {}),
           ...(done.includes("notes") ? {} : change.notes !== undefined ? { notes: change.notes } : {}),
@@ -2345,7 +2344,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (NO_REST_API.test(msg)) {
+      if (err instanceof NoRestApiError) {
         return guestPowerStandaloneEsxiVm(this.transport, host, vm, action);
       }
       recordDriverOpMetric(this.kind, `guestPower.${action}`, "error");
@@ -2367,7 +2366,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
         return ((await res.json()) as Array<{ vm: string }>).map((v) => v.vm);
       });
     } catch (err) {
-      if (!(err instanceof Error) || !NO_REST_API.test(err.message)) throw err;
+      if (!(err instanceof NoRestApiError)) throw err;
       ids = (await listStandaloneEsxiVms(this.transport, host)).map((vm) => vm.external_id);
     }
     ids = ids.filter((id) => SAFE_ID_RE.test(id));
@@ -2422,7 +2421,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
         return { ok: r.ok, detail: r.ok ? `vCenter deleted ${ref}` : `vCenter delete ${ref} failed: ${await EsxiBridgeAdapter.errorText(r)}` };
       });
     } catch (err) {
-      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
+      if (err instanceof NoRestApiError) {
         return deleteStandaloneEsxiVm(this.transport, host, vm);
       }
       throw err;
@@ -2461,7 +2460,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (NO_REST_API.test(msg)) {
+      if (e instanceof NoRestApiError) {
         const soapConsole = await acquireStandaloneWebMksTicket(this.transport, host, vm);
         recordDriverOpMetric(this.kind, "getConsoleEndpoint", "success");
         return soapConsole;
