@@ -856,7 +856,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_manage_backup_repository",
     title: "Manage Enterprise Backup Repository",
-    description: "Create, list, verify (bit-rot scrub), or garbage-collect off-host S3 Object Lock / NFS / SMB deduplicated encrypted backup repositories.",
+    description: "List, create, verify or clean up off-host backup repositories on S3 with Object Lock, NFS or SMB. Backups are deduplicated, and encrypted when the repository has a passphrase. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     tags: ["backup", "worm", "s3", "dedup"],
@@ -880,7 +880,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_instant_recover_vm",
     title: "Instant VM Recovery (CoW)",
-    description: "Stage a deduplicated encrypted backup point as a Copy-on-Write overlay image on disk for immediate VM boot.",
+    description: "Make a stored backup point bootable right away as a copy-on-write disk, without a full restore. The backup itself is not changed. For a complete restored VM use opensphere_restore_backup. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     tags: ["backup", "instant-recovery", "dr"],

@@ -157,7 +157,7 @@ const TOOLS: McpToolDef[] = [
     name: "opensphere_list_esxi_services",
     title: "List ESXi HostServiceSystem daemons",
     description:
-      "List ESXi host daemons (TSM-SSH, ntpd, vpxa, hostd, dcui, etc.) with their running state and startup policy.",
+      "List the services of an ESXi host, such as SSH and NTP, with their state and whether they start with the host. Change one with opensphere_manage_esxi_service. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: true,

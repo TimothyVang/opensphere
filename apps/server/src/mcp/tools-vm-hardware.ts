@@ -90,7 +90,7 @@ const VM_HARDWARE_TOOLS: McpToolDef[] = [
     name: "opensphere_manage_vm_nic",
     title: "Manage VM network adapter",
     description:
-      "Add, update (switch portgroup, connect/disconnect, start_connected), or remove an Ethernet NIC on a VM.",
+      "Add, change or remove a VM's network card: switch its network, connect or disconnect it, or set its MAC address. Removing or disconnecting it cuts the guest's network. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     openWorld: true,
@@ -122,7 +122,7 @@ const VM_HARDWARE_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_manage_vm_controller",
     title: "Manage VM storage controller",
-    description: "Add or remove a SCSI (PVSCSI/LSI Logic), SATA (AHCI), or NVMe storage controller on a VM.",
+    description: "Add or remove a storage controller on a VM: SCSI (PVSCSI or LSI Logic), SATA (AHCI) or NVMe. For the disks themselves use opensphere_manage_vm_disk. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     openWorld: true,
@@ -150,7 +150,7 @@ const VM_HARDWARE_TOOLS: McpToolDef[] = [
     name: "opensphere_manage_vm_disk",
     title: "Resize or remove VM disk",
     description:
-      "Grow an existing virtual disk's capacity (GB; shrinking is refused) or remove a virtual disk from a VM.",
+      "Make a VM's virtual disk larger or remove one. Shrinking is refused. The guest must extend its own file system afterwards. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: true,

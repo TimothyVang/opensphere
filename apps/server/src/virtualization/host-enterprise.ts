@@ -195,7 +195,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_manage_host_san",
     title: "Manage Host SAN Storage",
-    description: "Manage iSCSI, FC HBA rescan, NVMe-oF/TCP, and shared LVM SAN datastores on an opensphere-hostd host (supports dry_run).",
+    description: "Connect an OpenSphere bare-metal host to shared storage: iSCSI, Fibre Channel, NVMe-oF, or a shared LVM datastore. Check the paths afterwards with opensphere_list_san_multipath. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     tags: ["storage", "san", "hostd"],
@@ -228,7 +228,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_list_san_multipath",
     title: "List Host SAN Multipath LUNs",
-    description: "List DM-Multipath ALUA block LUNs, active/failed path counts, and FC HBAs on an opensphere-hostd host.",
+    description: "List the multipath block devices of an OpenSphere bare-metal host, with active and failed path counts, and its Fibre Channel adapters. Use it after opensphere_manage_host_san to check the result. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["storage", "san", "multipath"],
@@ -242,7 +242,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_manage_host_network_enterprise",
     title: "Manage Host Enterprise Networking",
-    description: "Configure LACP 802.3ad bonds, 802.1Q/QinQ VLAN trunks, FRR BGP-EVPN, port QoS, SR-IOV VFs, or atomic OVS OpenFlow DFW rules.",
+    description: "Configure advanced networking on an OpenSphere bare-metal host: LACP bonds, VLAN and QinQ trunks, BGP-EVPN, port QoS, SR-IOV or Open vSwitch firewall rules. A wrong change can cut the host off, so use dry_run=true first.",
     minRole: "Administrator",
     mutating: true,
     tags: ["network", "sdn", "hostd"],

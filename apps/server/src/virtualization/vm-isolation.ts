@@ -645,7 +645,7 @@ const ISOLATION_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_vm_isolation_status",
     title: "VM isolation status",
-    description: "Current isolation state and history (reason, actor, saved NIC state, DFW rule ids, timestamps) for a VM.",
+    description: "Show whether a VM is isolated from the network, who isolated it and why, and the network state saved for its release. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["vm", "isolation", "edr", "read"],

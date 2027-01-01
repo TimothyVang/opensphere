@@ -54,7 +54,7 @@ const STORAGE_NETWORK_TOOLS: McpToolDef[] = [
     name: "opensphere_list_datastores",
     title: "List Datastores",
     description:
-      "List OpenSphere and synced vCenter datastores (VMFS, NFS, vSAN, vVol) with capacity, free space, mount URL, and accessibility.",
+      "List datastores with type, capacity, free space and whether they are reachable, including those synced from vCenter. Use it to choose a datastore_id for a new VM or a migration. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: false,
@@ -111,7 +111,7 @@ const STORAGE_NETWORK_TOOLS: McpToolDef[] = [
     name: "opensphere_browse_datastore",
     title: "Browse Datastore Folder",
     description:
-      "Browse files and folders inside a vCenter datastore via HostDatastoreBrowser (SearchDatastore_Task).",
+      "List files and folders on a vCenter datastore. Use the paths with opensphere_register_vmx, opensphere_download_datastore_file or opensphere_delete_datastore_file. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: true,
@@ -144,7 +144,7 @@ const STORAGE_NETWORK_TOOLS: McpToolDef[] = [
     name: "opensphere_upload_datastore_file",
     title: "Upload Datastore File",
     description:
-      "Upload a file (base64 binary or UTF-8 text) to a vCenter datastore via cookie-authenticated /folder HTTP PUT.",
+      "Upload a file to a vCenter datastore, from base64 or plain text. Check the folder first with opensphere_browse_datastore. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     destructive: true,
@@ -196,7 +196,7 @@ const STORAGE_NETWORK_TOOLS: McpToolDef[] = [
     name: "opensphere_download_datastore_file",
     title: "Download Datastore File",
     description:
-      "Download a file from a vCenter datastore via /folder HTTP GET, returning SHA-256 metadata and inline content_base64 for files <= 4 MiB.",
+      "Download a file from a vCenter datastore. Returns its SHA-256 and, up to 4 MiB, its content as base64. Find the path with opensphere_browse_datastore. Read-only.",
     minRole: "Operator",
     mutating: false,
     openWorld: true,
@@ -236,7 +236,7 @@ const STORAGE_NETWORK_TOOLS: McpToolDef[] = [
     name: "opensphere_delete_datastore_file",
     title: "Delete Datastore File",
     description:
-      "Permanently delete a file or folder on a vCenter datastore via FileManager.DeleteDatastoreFile_Task.",
+      "Permanently delete a file or folder on a vCenter datastore. This cannot be undone and does not check whether a VM still needs the file. To remove a VM use opensphere_delete_vm. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     destructive: true,

@@ -54,14 +54,14 @@ const TASK_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_list_scheduled_tasks",
     title: "List Scheduled Tasks",
-    description: "List scheduled tasks configured in OpenSphere.",
+    description: "List the scheduled tasks configured in OpenSphere. Use it to find the task_id for opensphere_run_scheduled_task or opensphere_delete_scheduled_task. Read-only.",
     minRole: "ReadOnly", mutating: false, tags: ["tasks", "schedule", "read"],
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "opensphere_create_scheduled_task",
     title: "Create Scheduled Task",
-    description: "Create a scheduled VM, host, or backup operation. Supports dry_run=true.",
+    description: "Schedule a VM, host or backup operation to run later or repeatedly. Check it with opensphere_list_scheduled_tasks and run it at once with opensphere_run_scheduled_task. Supports dry_run=true.",
     minRole: "Operator", mutating: true, tags: ["tasks", "schedule"],
     inputSchema: {
       type: "object",
@@ -83,28 +83,28 @@ const TASK_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_run_scheduled_task",
     title: "Run Scheduled Task",
-    description: "Run a scheduled task immediately. Supports dry_run=true.",
+    description: "Run a scheduled task now instead of waiting for its next time. Give task_id for an OpenSphere task, or both vcenter_host_id and vcenter_task_ref for a task in vCenter. The task performs its real action. Supports dry_run=true.",
     minRole: "Operator", mutating: true, destructive: true, openWorld: true, tags: ["tasks", "schedule"],
     inputSchema: { type: "object", properties: { task_id: SAFE_ID_PROP, vcenter_host_id: SAFE_ID_PROP, vcenter_task_ref: SAFE_ID_PROP, dry_run: DRY_RUN_PROP }, additionalProperties: false },
   },
   {
     name: "opensphere_delete_scheduled_task",
     title: "Delete Scheduled Task",
-    description: "Delete a scheduled task. Supports dry_run=true.",
+    description: "Delete a scheduled task so it never runs again. Give task_id for an OpenSphere task, or both vcenter_host_id and vcenter_task_ref for a task that lives in vCenter. Supports dry_run=true.",
     minRole: "Operator", mutating: true, destructive: true, tags: ["tasks", "schedule"],
     inputSchema: { type: "object", properties: { task_id: SAFE_ID_PROP, vcenter_host_id: SAFE_ID_PROP, vcenter_task_ref: SAFE_ID_PROP, dry_run: DRY_RUN_PROP }, additionalProperties: false },
   },
   {
     name: "opensphere_acquire_vmrc_link",
     title: "Acquire VMRC Link",
-    description: "Acquire a VMRC console link for a VM. The link contains a short-lived credential; treat it as secret. Supports dry_run=true.",
+    description: "Get a link that opens a VM's console in VMware Remote Console. Works only for VMs on vCenter or ESXi (esxi-bridge) hosts. The link contains a short-lived credential, so treat it as secret. Supports dry_run=true.",
     minRole: "Operator", mutating: true, openWorld: true, tags: ["console", "vmrc"],
     inputSchema: { type: "object", required: ["vm_id"], properties: { vm_id: SAFE_ID_PROP, dry_run: DRY_RUN_PROP }, additionalProperties: false },
   },
   {
     name: "opensphere_configure_console_policy",
     title: "Configure Console Policy",
-    description: "Read or update console policy. Supply policy fields to update; supports dry_run=true.",
+    description: "Read or change the rules for VM consoles, such as how many sessions one VM may have. With no fields it only returns the current policy. Supports dry_run=true.",
     minRole: "Administrator", mutating: true, idempotent: true, tags: ["console", "policy"],
     inputSchema: {
       type: "object",

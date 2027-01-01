@@ -7,7 +7,7 @@ const ESXI_REF: JsonSchema = { type: "string", minLength: 1, maxLength: 192, pat
 const ACTIONS: HostNetworkingAction[] = ["add_vswitch", "update_vswitch", "remove_vswitch", "add_portgroup", "update_portgroup", "remove_portgroup", "add_vnic", "update_vnic", "remove_vnic"];
 const TOOLS: McpToolDef[] = [
   {
-    name: "opensphere_get_esxi_networking", title: "Get ESXi networking", description: "Read virtual switches, port groups, physical NICs, and VMkernel NICs from the selected ESXi HostSystem.", minRole: "ReadOnly", mutating: false, openWorld: true, tags: ["vcenter", "esxi", "network", "read"],
+    name: "opensphere_get_esxi_networking", title: "Get ESXi networking", description: "List an ESXi host's virtual switches, port groups, physical network cards and VMkernel adapters. Call it before opensphere_manage_esxi_networking. Read-only.", minRole: "ReadOnly", mutating: false, openWorld: true, tags: ["vcenter", "esxi", "network", "read"],
     inputSchema: { type: "object", required: ["host_id"], properties: { host_id: SAFE_ID_PROP, esxi_host_ref: ESXI_REF }, additionalProperties: false },
     outputSchema: { type: "object", properties: { host_external_id: { type: "string" }, vswitches: { type: "array" }, portgroups: { type: "array" }, pnics: { type: "array" }, vnics: { type: "array" } }, additionalProperties: false },
   },

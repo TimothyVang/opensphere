@@ -8,8 +8,8 @@ const properties = {
 };
 export const resourcePoolsDrsMcpModule: ParityMcpModule = {
   tools: [
-    { name: "opensphere_list_vcenter_pools_and_rules", title: "List vCenter Pools and Rules", description: "Read resource pools and DRS affinity rules.", minRole: "ReadOnly", mutating: false, tags: ["vcenter", "drs", "read"], inputSchema: { type: "object", properties: { host_id: SAFE_ID_PROP }, required: ["host_id"], additionalProperties: false } },
-    { name: "opensphere_manage_vcenter_pools_and_rules", title: "Manage vCenter Pools and Rules", description: "Manage resource pools and DRS affinity rules. Supports dry_run.", minRole: "Administrator", mutating: true, tags: ["vcenter", "drs"], inputSchema: { type: "object", properties, required: ["host_id", "kind", "action"], additionalProperties: false } },
+    { name: "opensphere_list_vcenter_pools_and_rules", title: "List vCenter Pools and Rules", description: "List the resource pools and DRS affinity rules of a registered vCenter. Use it to find the pool_ref or rule key that opensphere_manage_vcenter_pools_and_rules needs. Read-only.", minRole: "ReadOnly", mutating: false, tags: ["vcenter", "drs", "read"], inputSchema: { type: "object", properties: { host_id: SAFE_ID_PROP }, required: ["host_id"], additionalProperties: false } },
+    { name: "opensphere_manage_vcenter_pools_and_rules", title: "Manage vCenter Pools and Rules", description: "Create, change or delete a vCenter resource pool or DRS affinity rule, or move a VM into a pool. List what exists with opensphere_list_vcenter_pools_and_rules. Supports dry_run=true.", minRole: "Administrator", mutating: true, tags: ["vcenter", "drs"], inputSchema: { type: "object", properties, required: ["host_id", "kind", "action"], additionalProperties: false } },
   ],
   planDryRun(name, args, ctx) {
     if (name !== "opensphere_manage_vcenter_pools_and_rules") return undefined;

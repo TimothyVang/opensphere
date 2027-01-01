@@ -50,7 +50,7 @@ const TOOLS: McpToolDef[] = [
     name: "opensphere_clone_to_template",
     title: "Clone VM to Template",
     description:
-      "Clone an existing VM into a new VM template (CloneVM_Task with template=true on vCenter hosts).",
+      "Copy a VM into a new template that other VMs can be deployed from. The original VM is not changed. For an ordinary running copy use opensphere_clone_vm. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     openWorld: true,
@@ -124,7 +124,7 @@ const TOOLS: McpToolDef[] = [
     name: "opensphere_deploy_library_item",
     title: "Deploy Content Library Item",
     description:
-      "Deploy an OVF or VM-template Content Library item onto a simulator or vCenter (esxi-bridge) host.",
+      "Create a VM from an OVF or VM template in the Content Library, on a simulator or vCenter (esxi-bridge) host. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     openWorld: true,

@@ -56,7 +56,7 @@ export const relocateMcpModule: ParityMcpModule = {
       name: "opensphere_list_relocate_targets",
       title: "List vCenter relocate targets",
       description:
-        "List candidate ESXi HostSystems, datastores, and resource pools on a host for vMotion and Storage vMotion. Read-only.",
+        "List the hosts, datastores and resource pools a VM could be moved to. Use it before opensphere_migrate_vm or opensphere_storage_migrate_vm. Read-only.",
       minRole: "ReadOnly",
       mutating: false,
       openWorld: true,
@@ -77,7 +77,7 @@ export const relocateMcpModule: ParityMcpModule = {
       name: "opensphere_storage_migrate_vm",
       title: "Storage vMotion VM",
       description:
-        "Live Storage vMotion a VM's disks and configuration to another datastore (works on single-host and multi-host vCenter clusters).",
+        "Move a running VM's disks and configuration to another datastore (Storage vMotion) while it stays on its host. To change the host use opensphere_migrate_vm. Supports dry_run=true.",
       minRole: "Operator",
       mutating: true,
       destructive: false,

@@ -1057,7 +1057,7 @@ const GUEST_EXEC_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_guest_exec_status",
     title: "Guest command results",
-    description: "Read guest execution status by exec_id or VM. Only Administrators see command arguments and output.",
+    description: "Check whether a command started inside a guest has finished, by exec_id or for all recent commands of a VM. Only Administrators see the arguments and output. Read-only.",
     minRole: "Operator",
     mutating: false,
     tags: ["guest", "exec", "read"],

@@ -28,7 +28,7 @@ const TOOLS: McpToolDef[] = [
     name: "opensphere_get_linked_mode_topology",
     title: "Get Linked Mode topology",
     description:
-      "Inspect Enhanced Linked Mode (ELM) federated vCenter nodes, SSO domains, inventory counts, and PSC/vCenter replication status.",
+      "Show the vCenters joined by Enhanced Linked Mode, their SSO domains, inventory counts and replication status. Search or sync them with opensphere_manage_linked_mode. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: true,

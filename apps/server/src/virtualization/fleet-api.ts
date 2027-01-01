@@ -86,12 +86,12 @@ export const fleetMcpModule: ParityMcpModule = {
   tools: [
     {
       name: "opensphere_fleet_health", title: "Check VM fleet health", minRole: "ReadOnly", tags: ["fleet"], mutating: false,
-      description: "Page through VM inventory health and recommendations, not a guest probe. Follow next_cursor until null.",
+      description: "Page through the health and recommendations of all VMs, based on inventory data; it does not look inside guests. Follow next_cursor until it is null. Read-only.",
       inputSchema: { type: "object", additionalProperties: false, properties: { cursor: { type: "string", maxLength: 256 }, limit: { type: "integer", minimum: 1, maximum: 64 } } },
     },
     {
       name: "opensphere_fleet_status", title: "Read Mission Control", minRole: "Operator", tags: ["fleet"], mutating: false,
-      description: "List recent missions, holds and pause state. Supply mission_id for per-VM progress and evidence.",
+      description: "List recent fleet missions, their holds and whether the fleet is paused. Give mission_id for the progress and evidence of each VM in one mission. Read-only.",
       inputSchema: { type: "object", additionalProperties: false, properties: { mission_id: SAFE_ID_PROP } },
     },
     {

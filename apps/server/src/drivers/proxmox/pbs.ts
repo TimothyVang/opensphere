@@ -566,7 +566,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_proxmox_pbs_manage",
     title: "Manage Proxmox Backup Server (PBS)",
-    description: "Enroll PBS :8007 endpoints, list datastores/snapshots, protect/forget snapshots, run verify/prune/GC, or browse/download pxar FLR files.",
+    description: "Work with Proxmox Backup Server: add a server, list datastores and snapshots, protect or forget a snapshot, run verify, prune or garbage collection, or browse and download single files. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     tags: ["proxmox", "pbs", "backup"],

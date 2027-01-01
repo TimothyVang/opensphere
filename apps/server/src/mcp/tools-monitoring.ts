@@ -48,7 +48,7 @@ const MONITORING_TOOLS: McpToolDef[] = [
     name: "opensphere_list_vcenter_tasks",
     title: "List vCenter Recent Tasks",
     description:
-      "List live vCenter TaskManager recent tasks across registered esxi-bridge hosts or a specific host_id. Read-only.",
+      "List recent tasks as vCenter itself reports them, for one registered vCenter or all of them. Use it to follow work started in vCenter. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: true,
@@ -70,7 +70,7 @@ const MONITORING_TOOLS: McpToolDef[] = [
     name: "opensphere_list_alarms",
     title: "List Triggered vCenter Alarms",
     description:
-      "List triggered vSphere alarms (status, entity name, alarm definition, acknowledgement info) across vCenter hosts or one host_id. Read-only.",
+      "List triggered vSphere alarms with their status, object and whether someone acknowledged them, for one vCenter or all. Mark one as seen with opensphere_acknowledge_alarm. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: true,
@@ -87,7 +87,7 @@ const MONITORING_TOOLS: McpToolDef[] = [
     name: "opensphere_acknowledge_alarm",
     title: "Acknowledge Triggered vCenter Alarm",
     description:
-      "Acknowledge a triggered alarm on a vCenter managed entity via AlarmManager.AcknowledgeAlarm. Supports dry_run=true.",
+      "Mark a triggered vCenter alarm as seen. It stays active until its cause is fixed. Find the references with opensphere_list_alarms. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     idempotent: true,

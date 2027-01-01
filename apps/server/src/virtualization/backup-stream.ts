@@ -564,7 +564,7 @@ const BACKUP_STREAM_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_backup_chain_status",
     title: "Backup chain status",
-    description: "List incremental backup chains (full + incrementals, bytes, change ids, status), newest chain first, optionally for one VM and disk.",
+    description: "List backup chains, newest first: the full backup, its incrementals, their sizes and status. Narrow it to one VM or disk. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["backup", "incremental", "read"],

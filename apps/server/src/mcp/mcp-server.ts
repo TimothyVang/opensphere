@@ -29,6 +29,7 @@ import { BrowserBridge } from "../browser/browser-bridge.js";
 import { buildParityServerContext, type ParityServerContext } from "../virtualization/parity-context.js";
 import { parseEsxiMigrationOptions } from "../drivers/esxi-to-kvm.js";
 import { PARITY_MCP_MODULES } from "../virtualization/parity-registry.js";
+import { withParamDocs } from "./param-docs.js";
 import { agentTargetIds, checkAgentWrite } from "../virtualization/fleet-operator.js";
 import { createRealOrSimBackup, exportVmOvaRealOrSim, pruneBackupsWithArchives } from "../virtualization/vcenter-ovf-backup.js";
 import { migrateEsxiToEsxiVm } from "../virtualization/vcenter-relocate.js";
@@ -157,7 +158,7 @@ const DEFAULT_VM_FIELDS = [
   "lease_action",
 ];
 
-export const MCP_TOOLS: McpToolDef[] = [
+export const MCP_TOOLS: McpToolDef[] = withParamDocs([
   {
     name: "opensphere_inventory",
     title: "Datacenter inventory",
@@ -220,7 +221,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_create_vm",
     title: "Create VM",
-    description: "Provision a new VM on a target host/datastore/network. dry_run=true validates placement and returns the plan.",
+    description: "Create a new VM on a host you choose, or let OpenSphere place it. dry_run=true checks capacity and returns the plan without creating anything. To copy an existing VM use opensphere_clone_vm.",
     minRole: "Operator",
     mutating: true,
     tags: ["vm", "provisioning"],
@@ -291,7 +292,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_clone_vm",
     title: "Clone VM",
-    description: "Create a full independent clone of a VM, optionally on another host.",
+    description: "Create a full, independent copy of a VM under a new name, on the same host or another one. The original is not changed. To make a reusable template use opensphere_clone_to_template. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     tags: ["vm", "provisioning"],
@@ -365,7 +366,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_migrate_vm",
     title: "Live-migrate VM",
-    description: "Live vMotion migrate a VM to another compute host.",
+    description: "Move a running VM to another host without shutting it down (vMotion or live migration). To move only its disks use opensphere_storage_migrate_vm; to balance a whole cluster use opensphere_drs_rebalance. Supports dry_run=true, which checks the move first.",
     minRole: "Operator",
     mutating: true,
     tags: ["vm", "migration"],
@@ -379,7 +380,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_drs_analyze",
     title: "Analyze cluster balance",
-    description: "Analyze cluster imbalance and return OpenDRS vMotion recommendations. Read-only.",
+    description: "Measure how unevenly load is spread over a cluster's hosts and return the migrations that would even it out, without doing them. Run them with opensphere_drs_rebalance. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["cluster", "drs", "read"],
@@ -388,7 +389,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_drs_rebalance",
     title: "Execute DRS rebalance",
-    description: "Execute OpenDRS live vMotion rebalancing across a cluster. dry_run=true returns the recommended migrations.",
+    description: "Live-migrate VMs to even out the load on a cluster's hosts. Preview the moves with dry_run=true or opensphere_drs_analyze. To move one VM use opensphere_migrate_vm.",
     minRole: "Operator",
     mutating: true,
     tags: ["cluster", "drs"],
@@ -408,7 +409,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_dfw_evaluate",
     title: "Evaluate firewall packet",
-    description: "Evaluate an L3/L4 packet against OpenSDN Distributed Firewall microsegmentation rules. Read-only.",
+    description: "Ask whether the distributed firewall would allow or block one packet, given its addresses, protocol and port. Sends no traffic and changes no rule. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["network", "firewall", "read"],
@@ -429,7 +430,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_export_nftables",
     title: "Compile firewall ruleset",
-    description: "Compile OpenSDN Distributed Firewall rules into an atomic Linux nftables ruleset (or OVS flows when format='ovs'). Read-only.",
+    description: "Return the distributed firewall rules as an nftables ruleset, or as Open vSwitch flows with format='ovs'. Only generates text; opensphere_apply_host_firewall loads the rules on a host. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["network", "firewall", "read"],
@@ -442,7 +443,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_create_backup",
     title: "Back up VM",
-    description: "Capture a SHA-256 verified point-in-time backup of a VM.",
+    description: "Take a backup of a VM now and record its SHA-256 checksum. A backup is a separate copy to restore with opensphere_restore_backup; for a quick undo point before a change use opensphere_create_vm_snapshot. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     tags: ["backup"],
@@ -475,7 +476,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_register_host",
     title: "Register hypervisor host",
-    description: "Enroll a new multi-hypervisor host (simulator, hostd = OpenSphere bare-metal host, kvm-ssh, hyperv, or esxi-bridge) into a cluster.",
+    description: "Add a hypervisor or vCenter to a cluster so OpenSphere can manage it. See the possible drivers with opensphere_list_drivers. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     openWorld: true,
@@ -603,7 +604,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_export_vm_ova_info",
     title: "Build VM OVA",
-    description: "Build a POSIX USTAR .ova archive for a VM and return filename, archive size, member files, and SHA-256 manifest digest.",
+    description: "Build an .ova archive of a VM and return its file name, size, contents and SHA-256 checksums. Returns the details, not the archive itself.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["vm", "export"],
@@ -612,7 +613,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_acquire_console_ticket",
     title: "Acquire console ticket",
-    description: "Mint a single-use short-lived RFB 3.8 HTML5 console ticket for a VM (supports server-enforced view_only and backend prewarm).",
+    description: "Get a single-use, short-lived ticket for opening a VM's console in the browser. view_only=true is enforced by the server, so the holder can watch but not type. Treat the ticket as secret.",
     minRole: "ConsoleOnly",
     mutating: true,
     tags: ["vm", "console"],
@@ -626,7 +627,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_verify_audit",
     title: "Verify audit chain",
-    description: "Verify the SHA-256 hash chain of the OpenSphere audit trail. Read-only.",
+    description: "Check that OpenSphere's audit trail has not been altered, by recomputing its SHA-256 hash chain from the first entry. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["audit", "read"],
@@ -635,7 +636,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_list_drivers",
     title: "List hypervisor drivers",
-    description: "List pluggable hypervisor drivers (simulator, kvm-ssh, hyperv, esxi-bridge) and capabilities.",
+    description: "List the hypervisor drivers this server supports and what each one can do. Use it to choose the driver for opensphere_register_host. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["host", "read"],
@@ -655,7 +656,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_list_services",
     title: "List internal services",
-    description: "Inspect internal service supervisor (vMon) health and dependency graph.",
+    description: "Show the health of OpenSphere's own internal services and how they depend on each other. For services on an ESXi host use opensphere_list_esxi_services. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     tags: ["health", "read"],
@@ -889,7 +890,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_remove_overlay",
     title: "Remove overlay network",
-    description: "Delete an overlay segment from every opensphere-hostd host of a cluster. VMs attached to it lose that network.",
+    description: "Delete an overlay network from every OpenSphere bare-metal host of a cluster. VMs attached to it lose that network. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     destructive: true,
@@ -950,7 +951,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_disable_ha",
     title: "Disable host HA",
-    description: "Stop the HA agent on every opensphere-hostd host of a cluster. Protected VMs are no longer restarted after a host failure.",
+    description: "Turn off high availability for a cluster of OpenSphere bare-metal hosts. VMs keep running but are no longer restarted when a host fails. Turn it on with opensphere_configure_ha. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     destructive: true,
@@ -993,7 +994,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_stop_replication",
     title: "Stop VM replication",
-    description: "Stop a VM's synchronous replication and release the replica. The VM is no longer protected by a replica.",
+    description: "Stop replicating a VM and release its replica. The VM keeps its current host's copy but is no longer protected. Check the state first with opensphere_replication_status. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: true,
@@ -1004,7 +1005,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "opensphere_replication_status",
     title: "VM replication status",
-    description: "Replication state of a VM on an opensphere-hostd host (in-sync, target, mirror job). Read-only.",
+    description: "Show whether a VM on an OpenSphere bare-metal host is replicated, where to, and whether the copy is in sync. Read-only.",
     minRole: "ReadOnly",
     mutating: false,
     openWorld: true,
@@ -1081,7 +1082,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   ...PARITY_MCP_MODULES.flatMap((m) => m.tools),
-];
+]);
 
 const SERVER_INSTRUCTIONS =
   "OpenSphere virtualization control plane. Read tools are safe. Every mutating tool except opensphere_acquire_console_ticket accepts dry_run=true, which validates the request and returns the exact plan; prefer it before destructive calls (destructiveHint=true). Page VMs with opensphere_list_vms (limit/cursor) instead of fetching full inventory.";

@@ -374,7 +374,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_backup_gateway_session",
     title: "Third-Party Backup Vendor Gateway Session",
-    description: "Open, query CBT extents, commit, or close a VADP-equivalent third-party backup gateway session (Veeam/Rubrik/Commvault/custom).",
+    description: "Let a third-party backup product read a VM through OpenSphere: open a session, ask which blocks changed, then commit or close it. For a backup made by OpenSphere itself use opensphere_create_backup. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     tags: ["backup", "gateway", "cbt", "ecosystem"],
@@ -396,7 +396,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_export_fleet_support_bundle",
     title: "Export Redacted Fleet Support Bundle",
-    description: "Generate a secret-scrubbed full-fleet diagnostic support bundle (clusters, hosts, alerts, hygiene, cert expiry, recent audit/tasks).",
+    description: "Generate a support bundle for the whole fleet with clusters, hosts, alerts, certificate expiry and recent activity. Secrets are removed. For one host or VM use opensphere_export_diagnostic_bundle.",
     minRole: "Administrator",
     mutating: false,
     tags: ["support", "diagnostics", "ecosystem"],
@@ -405,7 +405,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_certify_host_hcl",
     title: "Certify Host Hardware Compatibility (HCL)",
-    description: "Run the OpenSphere bare-metal host hardware compatibility and conformance check suite and produce a SHA-256 signed report.",
+    description: "Run OpenSphere's hardware compatibility checks against a bare-metal host and return a report with a SHA-256 digest. Use it before putting a new host into service.",
     minRole: "Operator",
     mutating: false,
     tags: ["host", "hcl", "certify"],

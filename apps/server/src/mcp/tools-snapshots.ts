@@ -46,7 +46,7 @@ const SNAPSHOT_MCP_TOOLS: McpToolDef[] = [
     name: "opensphere_create_vm_snapshot",
     title: "Create VM snapshot",
     description:
-      "Capture a point-in-time VM snapshot on the hypervisor with optional live VM memory capture and VMware Tools guest filesystem quiescing.",
+      "Save a VM's current state so you can return to it with opensphere_revert_vm_snapshot. Can include memory or pause guest file systems through VMware Tools. A snapshot depends on the VM's disks; for a separate copy use opensphere_create_backup. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: false,
@@ -85,7 +85,7 @@ const SNAPSHOT_MCP_TOOLS: McpToolDef[] = [
     name: "opensphere_revert_vm_snapshot",
     title: "Revert VM to snapshot",
     description:
-      "Revert a VM to a specific snapshot, discarding disk and memory changes made since that snapshot was captured.",
+      "Return a VM to an earlier snapshot. Everything written since that snapshot is lost, so take a new one first if you may need it. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: true,
@@ -106,7 +106,7 @@ const SNAPSHOT_MCP_TOOLS: McpToolDef[] = [
     name: "opensphere_delete_vm_snapshot",
     title: "Delete VM snapshot",
     description:
-      "Delete and consolidate a single VM snapshot, or its entire descendant subtree when remove_children=true.",
+      "Delete one snapshot and merge its changes into the disk, or its whole branch with remove_children=true. The VM's current state stays. To go back to a snapshot use opensphere_revert_vm_snapshot instead. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: true,
@@ -131,7 +131,7 @@ const SNAPSHOT_MCP_TOOLS: McpToolDef[] = [
     name: "opensphere_delete_all_snapshots",
     title: "Delete all VM snapshots",
     description:
-      "Delete all snapshots on a VM and optionally consolidate delta disks onto the base VMDK.",
+      "Delete every snapshot of a VM and merge their changes into its base disks. The VM keeps its current state, but you can no longer go back to an earlier one. To delete one snapshot use opensphere_delete_vm_snapshot. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: true,
@@ -155,7 +155,7 @@ const SNAPSHOT_MCP_TOOLS: McpToolDef[] = [
     name: "opensphere_consolidate_vm_disks",
     title: "Consolidate VM disks",
     description:
-      "Consolidate redundant redo-log delta disks on a VM (ConsolidateVMDisks_Task) and clear consolidation_needed.",
+      "Merge leftover snapshot delta disks into a VM's base disks when vCenter reports that consolidation is needed. Deletes no snapshot you can still see. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     destructive: false,
