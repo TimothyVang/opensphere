@@ -186,7 +186,7 @@ export function roleAllowsSensitiveRead(role: Role, pathname: string, method = "
 export function formatAuditCef(ev: Record<string, unknown>): string {
   const esc = (v: unknown) => String(v ?? "").replace(/[|\\=]/g, (m) => `\\${m}`);
   const sev = ev.outcome === "denied" ? 7 : ev.outcome === "error" ? 6 : 3;
-  return `CEF:0|OpenSphere|ControlPlane|3.0.0|${esc(ev.action)}|${esc(ev.action)}|${sev}|src=${esc(ev.ip)} suser=${esc(ev.actor)} cs1Label=resource cs1=${esc(ev.resource)} cs2Label=tenant cs2=${esc(ev.tenant_id ?? "default")} outcome=${esc(ev.outcome)} rt=${esc(ev.timestamp)}`;
+  return `CEF:0|OpenSphere|ControlPlane|3.1.0|${esc(ev.action)}|${esc(ev.action)}|${sev}|src=${esc(ev.ip)} suser=${esc(ev.actor)} cs1Label=resource cs1=${esc(ev.resource)} cs2Label=tenant cs2=${esc(ev.tenant_id ?? "default")} outcome=${esc(ev.outcome)} rt=${esc(ev.timestamp)}`;
 }
 
 export function vmAccess(ctx: Pick<ParityServerContext, "db" | "rbac">, principal: AuthPrincipal) {

@@ -12,6 +12,7 @@ The [sample Fleet](../README.md#try-a-sample-fleet) (`npm run demo`) ignores inh
 - `OPENSPHERE_DATA_DIR` — Directory for persistent data. Source installs default to `data/` in the repository. `OPENSPHERE_DB` overrides the database path.
 - `OPENSPHERE_ISSUER` — Pinned OIDC issuer / base URL (never trusts arbitrary `Host` headers). Set it to the public HTTPS address when MCP clients such as ChatGPT sign in through the browser. Those sign-ins reach only `/mcp`, as ReadOnly or Operator, and expire after 30 days without use
 - `OPENSPHERE_CORS_ORIGINS` — Comma-separated CORS origin allowlist (defaults to same-origin + localhost only)
+- `OPENSPHERE_MCP_TOOL_PROFILE=full` — Advertise the full role-filtered MCP tool catalog instead of the default core VM tools. Applies to `tools/list` on `/mcp` and `/api/v1/mcp`; it does not grant or revoke permission to call a tool. See `/llms.txt` for the complete catalog.
 - `OPENSPHERE_ADMIN_PASSWORD` — Initial `admin` password for a new database (otherwise a random one is generated and printed once to stderr on first run)
 - `OPENSPHERE_AGENT_CLIENT_SECRET` — Initial client secret for the `opensphere-ai-agent` OAuth2 client (otherwise random, printed once on first run)
 - `OPENSPHERE_TLS_CERT` / `OPENSPHERE_TLS_KEY` — Optional native HTTPS/TLS 1.3 server certificate & private key paths

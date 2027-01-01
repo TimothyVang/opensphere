@@ -15,8 +15,8 @@ import { Role, TaskState, verifyAgentCardSignature } from "@a2a-js/sdk";
 
 type Json = Record<string, any>;
 
-async function startApp() {
-  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false });
+async function startApp(options: Parameters<typeof createOpenSphereApp>[0] = {}) {
+  const app = createOpenSphereApp({ ...options, dbPath: ":memory:", enableTelemetryTimer: false });
   const port = await app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${port}`;
   const login = async (username: string, password: string) =>
@@ -46,6 +46,7 @@ test("MCP: handshake, stateless 2026-07-28 discovery, and Streamable HTTP rules"
     const initUnknown = await mcp({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1999-01-01" } });
     assert.equal(initUnknown.json!.result.protocolVersion, "2025-11-25", "offers latest for unknown versions");
     assert.ok(init.json!.result.instructions.includes("dry_run"));
+    assert.match(init.json!.result.instructions, /tools\/list advertises core VM tools/);
 
     const notif = await mcp({ jsonrpc: "2.0", method: "notifications/initialized" });
     assert.equal(notif.status, 202);
@@ -93,8 +94,38 @@ test("MCP: annotations, structured output, validation, paging, and real dry_run 
     assert.equal(byName.opensphere_power_vm.annotations.destructiveHint, true);
     assert.equal(byName.opensphere_create_vm.annotations.destructiveHint, false);
     assert.ok(tools.every((t) => t.outputSchema?.type === "object" && t.title));
-    const auditorTools = (await poster(base, "/mcp", auditor)({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json!.result.tools as Json[];
+    assert.deepEqual(tools.map((t) => t.name).sort(), [
+      "opensphere_acquire_console_ticket",
+      "opensphere_clone_vm",
+      "opensphere_create_vm",
+      "opensphere_create_vm_snapshot",
+      "opensphere_delete_vm",
+      "opensphere_delete_vm_snapshot",
+      "opensphere_inventory",
+      "opensphere_list_datastores",
+      "opensphere_list_networks",
+      "opensphere_list_vm_snapshots",
+      "opensphere_list_vms",
+      "opensphere_power_vm",
+      "opensphere_reconfigure_vm",
+      "opensphere_revert_vm_snapshot",
+      "opensphere_task_status",
+    ]);
+    const auditorMcp = poster(base, "/mcp", auditor);
+    const auditorTools = (await auditorMcp({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json!.result.tools as Json[];
     assert.ok(auditorTools.every((t) => t.annotations.readOnlyHint), "ReadOnly role sees only read-only tools");
+    assert.ok(auditorTools.some((t) => t.name === "opensphere_list_vms"));
+
+    const hiddenRead = await auditorMcp({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "opensphere_export_nftables", arguments: {} },
+    });
+    assert.ok(hiddenRead.json!.result?.structuredContent, "a hidden tool can still be called by name");
+    const hiddenWrite = await auditorMcp({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "opensphere_create_backup", arguments: { vm_id: "vm-101", dry_run: true } },
+    });
+    assert.equal(hiddenWrite.json!.error.code, -32003, "hiding a write tool does not bypass RBAC");
 
     const page1 = await call("opensphere_list_vms", { limit: 2 });
     assert.equal(page1.structuredContent.items.length, 2);
@@ -140,8 +171,13 @@ test("MCP: annotations, structured output, validation, paging, and real dry_run 
   }
 });
 
-test("MCP: official @modelcontextprotocol/sdk client interop", async () => {
-  const { app, base, admin } = await startApp();
+test("MCP: full list and official @modelcontextprotocol/sdk client interop", async () => {
+  const previousProfile = process.env.OPENSPHERE_MCP_TOOL_PROFILE;
+  process.env.OPENSPHERE_MCP_TOOL_PROFILE = "full";
+  const { app, base, admin, auditor } = await startApp().finally(() => {
+    if (previousProfile === undefined) delete process.env.OPENSPHERE_MCP_TOOL_PROFILE;
+    else process.env.OPENSPHERE_MCP_TOOL_PROFILE = previousProfile;
+  });
   const client = new McpClient({ name: "opensphere-interop", version: "1.0.0" });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${admin}` } } }));
@@ -149,6 +185,9 @@ test("MCP: official @modelcontextprotocol/sdk client interop", async () => {
     const { tools } = await client.listTools();
     assert.ok(MCP_TOOLS.length >= 48);
     assert.equal(tools.length, MCP_TOOLS.length);
+    const auditorTools = (await poster(base, "/mcp", auditor)({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json!.result.tools as Json[];
+    assert.ok(auditorTools.some((t) => t.name === "opensphere_list_vcenter_events"));
+    assert.ok(auditorTools.every((t) => t.annotations.readOnlyHint), "full discovery does not reveal mutations to ReadOnly");
     // The SDK validates structuredContent against each tool's outputSchema and throws on mismatch.
     for (const [name, args] of [
       ["opensphere_list_vms", { limit: 1 }],

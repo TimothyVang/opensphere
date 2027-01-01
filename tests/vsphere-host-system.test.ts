@@ -854,7 +854,7 @@ test("MCP HostSystem tools: schema invariants, RBAC filtering, offline dry_run p
 
   const registry = new HypervisorDriverRegistry();
   registry.register(new EsxiBridgeAdapter(undefined, vc.fetchFn));
-  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, drivers: registry });
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, drivers: registry, mcpToolProfile: "full" });
   const port = await app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${port}`;
 

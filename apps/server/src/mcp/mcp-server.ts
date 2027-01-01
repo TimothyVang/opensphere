@@ -45,7 +45,7 @@ export const STATELESS_PROTOCOL_VERSION = "2026-07-28";
 export const ALL_PROTOCOL_VERSIONS: readonly string[] = [STATELESS_PROTOCOL_VERSION, ...SUPPORTED_PROTOCOL_VERSIONS];
 /** The tool set only changes on deploy; the list is filtered by role, so caches must be per-identity. */
 const LIST_TTL_MS = 3_600_000;
-const SERVER_INFO = { name: "opensphere-mcp", title: "OpenSphere Control Plane", version: "3.0.0" };
+const SERVER_INFO = { name: "opensphere-mcp", title: "OpenSphere Control Plane", version: "3.1.0" };
 const PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion";
 const SERVER_INFO_META = "io.modelcontextprotocol/serverInfo";
 /** MCP Apps extension id (SEP-1865); hosts render ui:// resources of MCP_APP_MIME_TYPE. */
@@ -1093,6 +1093,8 @@ export const MCP_TOOLS: McpToolDef[] = withParamDocs([
 
 const SERVER_INSTRUCTIONS =
   "OpenSphere virtualization control plane. Read tools are safe. Every mutating tool except opensphere_acquire_console_ticket accepts dry_run=true, which validates the request and returns the exact plan; prefer it before destructive calls (destructiveHint=true). Page VMs with opensphere_list_vms (limit/cursor) instead of fetching full inventory.";
+const CORE_LIST_INSTRUCTIONS =
+  " tools/list advertises core VM tools. See /llms.txt or the OpenSphere operator skill for other tools you can call by name with the same role permissions.";
 
 export function toolAnnotations(t: McpToolDef): Record<string, unknown> {
   return {
@@ -1245,7 +1247,7 @@ const TARGET_POWER_STATE: Record<PowerAction, string> = {
 export function buildAgentCard(issuer: string): Record<string, unknown> {
   return {
     name: "OpenSphere Control Plane Agent Interface",
-    version: "3.0.0",
+    version: "3.1.0",
     description:
       "AI-native multi-hypervisor virtualization, OpenSDN nftables/OVS microsegmentation, compressed HTML5 RFB console, and OIDC/PKI control plane.",
     protocol: `mcp-${LATEST_PROTOCOL_VERSION}`,
@@ -1279,9 +1281,31 @@ const MCP_TOOLS_BY_NAME = new Map(MCP_TOOLS.map((t) => [t.name, t]));
 const PARITY_MOD_BY_TOOL = new Map(
   PARITY_MCP_MODULES.flatMap((mod) => mod.tools.map((t) => [t.name, mod] as const)),
 );
-const TOOLS_LIST_BY_ROLE = new Map<string, Array<Record<string, unknown>>>();
+export type McpToolProfile = "core" | "full";
+
+const CORE_TOOL_NAMES = new Set([
+  "opensphere_inventory",
+  "opensphere_list_vms",
+  "opensphere_list_datastores",
+  "opensphere_list_networks",
+  "opensphere_create_vm",
+  "opensphere_reconfigure_vm",
+  "opensphere_power_vm",
+  "opensphere_clone_vm",
+  "opensphere_delete_vm",
+  "opensphere_task_status",
+  "opensphere_acquire_console_ticket",
+  "opensphere_list_vm_snapshots",
+  "opensphere_create_vm_snapshot",
+  "opensphere_revert_vm_snapshot",
+  "opensphere_delete_vm_snapshot",
+]);
+const CORE_MCP_TOOLS = MCP_TOOLS.filter((t) => CORE_TOOL_NAMES.has(t.name));
 
 export class OpenSphereMcpHandler {
+  private readonly toolsListByRole = new Map<string, Array<Record<string, unknown>>>();
+  private readonly advertisedTools: readonly McpToolDef[];
+  private readonly instructions: string;
   /** Single-use delete plans issued by dry_run (plan_id -> target), valid 10 minutes. */
   private readonly deletePlans = new Map<string, { vmId: string; sub: string; expires: number }>();
   constructor(
@@ -1297,7 +1321,11 @@ export class OpenSphereMcpHandler {
     private hostServices?: HostServices,
     private parityCtx?: ParityServerContext,
     private prefetchConsoleBackend?: (ticket: string, vmId: string) => void,
-  ) {}
+    toolProfile: McpToolProfile = "core",
+  ) {
+    this.advertisedTools = toolProfile === "full" ? MCP_TOOLS : CORE_MCP_TOOLS;
+    this.instructions = toolProfile === "full" ? SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS + CORE_LIST_INSTRUCTIONS;
+  }
 
   private pctx(): ParityServerContext {
     if (!this.parityCtx) {
@@ -1437,14 +1465,14 @@ export class OpenSphereMcpHandler {
           protocolVersion,
           capabilities: SERVER_CAPABILITIES,
           serverInfo: SERVER_INFO,
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: this.instructions,
         });
       }
       case "server/discover":
         return rpcResult(id, {
           resultType: "complete",
           capabilities: SERVER_CAPABILITIES,
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: this.instructions,
           ttlMs: LIST_TTL_MS,
           cacheScope: "private",
           _meta: { [SERVER_INFO_META]: SERVER_INFO },
@@ -1452,9 +1480,9 @@ export class OpenSphereMcpHandler {
       case "ping":
         return rpcResult(id, {});
       case "tools/list": {
-        let tools = TOOLS_LIST_BY_ROLE.get(principal.role);
+        let tools = this.toolsListByRole.get(principal.role);
         if (!tools) {
-          tools = MCP_TOOLS.filter((t) => hasRole(principal, t.minRole)).map((t) => ({
+          tools = this.advertisedTools.filter((t) => hasRole(principal, t.minRole)).map((t) => ({
             name: t.name,
             title: t.title,
             description: t.description,
@@ -1463,7 +1491,7 @@ export class OpenSphereMcpHandler {
             annotations: toolAnnotations(t),
             ...(t.uiResource ? { _meta: { ui: { resourceUri: t.uiResource, visibility: ["model", "app"] } } } : {}),
           }));
-          TOOLS_LIST_BY_ROLE.set(principal.role, tools);
+          this.toolsListByRole.set(principal.role, tools);
         }
         return rpcResult(id, { resultType: "complete", tools, ttlMs: LIST_TTL_MS, cacheScope: "private" });
       }

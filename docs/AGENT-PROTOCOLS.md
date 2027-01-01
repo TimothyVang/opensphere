@@ -13,6 +13,7 @@ Both protocols call the full RBAC-scoped tool catalog through one code path (`Op
 - **MCP Apps** (`io.modelcontextprotocol/ui` extension): `opensphere_list_vms` links `ui://opensphere/vm-dashboard`, a self-contained interactive VM table that hosts render inline. Its "Preview power off" button only issues `dry_run` calls through the host.
 - Notifications get 202 with no body; `ping`; JSON-RPC batches; `-32700` on parse errors; `GET`/`DELETE` get 405; a disallowed `Origin` gets 403.
 - Every tool has `title`, `annotations` (`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`), and `outputSchema`. Results carry `structuredContent` plus a compact JSON text copy. Bad arguments and tool failures return `isError: true`.
+- `tools/list` advertises core VM tools by default; `OPENSPHERE_MCP_TOOL_PROFILE=full` restores the full role-filtered list. The web console's WebMCP registration and MCP Tool Runner use that same list. Both profiles use the same authorization for `tools/call`. The full catalog is documented at `/llms.txt`; A2A discovery is unchanged.
 - Token-efficient reads: `opensphere_inventory` defaults to `detail: "summary"`; `opensphere_list_vms` supports `power_state`/`host_id`/`name_contains` filters, `fields` projection, and `limit`/`cursor` paging.
 - `dry_run: true` checks every referenced entity and returns `{valid, errors, warnings, plan}` without changing anything.
 

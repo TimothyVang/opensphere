@@ -188,7 +188,7 @@ export function buildOpenApiSpec(issuer: string): Record<string, unknown> {
     $self: `${issuer}/api/v1/openapi.json`,
     info: {
       title: "OpenSphere Virtualization, SDN, Console & SSO API",
-      version: "3.0.0",
+      version: "3.1.0",
       license: { name: "MIT" },
       description:
         "Clean-room open-source multi-hypervisor control plane with OpenCA PKI, WebAuthn Passkeys, External OIDC Federation, KVM/Hyper-V/ESXi migration drivers, OpenSDN nftables/OVS compiler, POSIX USTAR OVA exports, and compressed RFB 3.8 HTML5 console.",

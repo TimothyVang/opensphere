@@ -23,8 +23,8 @@ context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
 propagation.setGlobalPropagator(new W3CTraceContextPropagator());
 trace.setGlobalTracerProvider(new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] }));
 
-async function startApp() {
-  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false });
+async function startApp(mcpToolProfile: "core" | "full" = "core") {
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, mcpToolProfile });
   const port = await app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${port}`;
   const login = async (username: string, password: string) =>
@@ -247,10 +247,9 @@ test("WebMCP: console registers role-filtered tools on document.modelContext and
     assert.equal(result.structuredContent.items.length, 1, "execute calls the server with the user's own token");
 
     store.set("opensphere_token", admin);
-    assert.ok(MCP_TOOLS.length >= 48);
-    await settle(() => registered.size === MCP_TOOLS.length);
-    assert.equal(registered.size, MCP_TOOLS.length, "switching to an admin session re-registers the full catalog");
-    assert.equal(registered.get("opensphere_power_vm")!.annotations.consequentialHint, true);
+    await settle(() => registered.has("opensphere_power_vm"));
+    assert.equal(registered.get("opensphere_power_vm")?.annotations.consequentialHint, true);
+    assert.ok(!registered.has("opensphere_export_nftables"), "WebMCP follows the server's compact discovery profile");
 
     store.delete("opensphere_token");
     await settle(() => registered.size === 0);
@@ -263,7 +262,7 @@ test("WebMCP: console registers role-filtered tools on document.modelContext and
 });
 
 test("WebMCP: a failed registration leaves nothing behind, and stale tools refuse to run under a new session", async () => {
-  const { app, base, admin, auditor } = await startApp();
+  const { app, base, admin, auditor } = await startApp("full");
   const registered = new Map<string, Json>();
   const store = new Map<string, string>();
   let failOnCall = 5;

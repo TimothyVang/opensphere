@@ -13,7 +13,7 @@ test("the stdio demo serves the sample fleet over MCP and discards its data when
   const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../apps/server/src/demo.ts", import.meta.url)), "--stdio"], {
     stdio: ["pipe", "pipe", "ignore"],
     signal,
-    env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp, OPENSPHERE_DB: operatorDb, OPENSPHERE_ENABLE_LIVE_DRIVERS: "1" },
+    env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp, OPENSPHERE_DB: operatorDb, OPENSPHERE_ENABLE_LIVE_DRIVERS: "1", OPENSPHERE_MCP_TOOL_PROFILE: "full" },
   });
   const closed = once(child, "close");
   try {
@@ -37,7 +37,9 @@ test("the stdio demo serves the sample fleet over MCP and discards its data when
     const byId = new Map(replies.map((reply) => [reply.id, reply]));
     assert.equal(byId.get(1)?.result?.protocolVersion, "2025-11-25");
     assert.equal(byId.get(null)?.error?.code, -32700);
-    assert.ok(byId.get(2)?.result?.tools?.some(({ name }) => name === "opensphere_delete_vm"));
+    const tools = byId.get(2)?.result?.tools?.map(({ name }) => name) ?? [];
+    assert.ok(tools.includes("opensphere_delete_vm"));
+    assert.ok(!tools.includes("opensphere_export_nftables"), "operator environment cannot change the demo profile");
     const vms = byId.get(3)?.result?.structuredContent?.items ?? [];
     // Powered-off VMs report no telemetry; every running one must be labelled simulated.
     assert.deepEqual([...new Set(vms.map(({ telemetry_source }) => telemetry_source))].sort(), ["simulated", "unavailable"]);
@@ -51,6 +53,21 @@ test("the stdio demo serves the sample fleet over MCP and discards its data when
       rmSync(tmp, { recursive: true, force: true });
     }
   }
+});
+
+test("the stdio demo advertises specialized tools with --full-tool-list", { timeout: 20_000 }, async ({ signal }) => {
+  const child = spawn(process.execPath, [
+    "--import", "tsx", fileURLToPath(new URL("../apps/server/src/demo.ts", import.meta.url)), "--stdio", "--full-tool-list",
+  ], { stdio: ["pipe", "pipe", "ignore"], signal });
+  const closed = once(child, "close");
+  let stdout = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n");
+  assert.deepEqual(await closed, [0, null]);
+  const { result } = JSON.parse(stdout) as { result: { tools: { name: string }[] } };
+  const names = result.tools.map(({ name }) => name);
+  assert.ok(names.includes("opensphere_list_vms"));
+  assert.ok(names.includes("opensphere_export_nftables"));
 });
 
 test("the isolated demo can capture, shut down, and revert a practice VM before discarding its database", { timeout: 20_000 }, async ({ signal }) => {

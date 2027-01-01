@@ -68,7 +68,7 @@ function signEs256Jwt(payload: Record<string, unknown>, privateKey: crypto.KeyOb
   return `${signingInput}.${sig.toString("base64url")}`;
 }
 
-test("OpenSphere v3.0 Core Control Plane (SSO/PKCE/Revocation, MCP v3, OpenDRS/HA, OpenSDN DFW, OVF/OVA, Backups & Pruning, Prometheus, Security Hardening)", async () => {
+test("OpenSphere Core Control Plane (SSO/PKCE/Revocation, MCP, OpenDRS/HA, OpenSDN DFW, OVF/OVA, Backups & Pruning, Prometheus, Security Hardening)", async () => {
   const app = createOpenSphereApp({
     dbPath: ":memory:",
     enableTelemetryTimer: false,
@@ -94,14 +94,14 @@ test("OpenSphere v3.0 Core Control Plane (SSO/PKCE/Revocation, MCP v3, OpenDRS/H
     const goodCorsRes = await fetch(`${baseUrl}/healthz`, { headers: { Origin: "http://localhost:5173" } });
     assert.equal(goodCorsRes.headers.get("access-control-allow-origin"), "http://localhost:5173");
     const health = (await goodCorsRes.json()) as { version: string };
-    assert.equal(health.version, "3.0.0");
+    assert.equal(health.version, "3.1.0");
 
     // Agent Card, OpenAPI 3.1, Prometheus /metrics
     const agentCard = (await (await fetch(`${baseUrl}/.well-known/agent.json`)).json()) as { tools_count: number };
     assert.ok(agentCard.tools_count >= 20);
     const openapi = (await (await fetch(`${baseUrl}/api/v1/openapi.json`)).json()) as { openapi: string; info: { version: string } };
     assert.equal(openapi.openapi, "3.2.0");
-    assert.equal(openapi.info.version, "3.0.0");
+    assert.equal(openapi.info.version, health.version);
 
     // 2. OIDC Authorization Code + PKCE S256 flow + Token Revocation (RFC 7009)
     const verifier = crypto.randomBytes(32).toString("base64url");
@@ -159,8 +159,8 @@ test("OpenSphere v3.0 Core Control Plane (SSO/PKCE/Revocation, MCP v3, OpenDRS/H
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
       })
     ).json()) as { result: { tools: Array<{ name: string }> } };
-    assert.ok(mcpList.result.tools.some((t) => t.name === "opensphere_export_nftables"));
-    assert.ok(mcpList.result.tools.some((t) => t.name === "opensphere_prune_backups"));
+    assert.ok(mcpList.result.tools.some((t) => t.name === "opensphere_list_vms"));
+    assert.ok(mcpList.result.tools.every((t) => t.name !== "opensphere_prune_backups"));
 
     const mcpDenied = (await (
       await fetch(`${baseUrl}/mcp`, {

@@ -3,6 +3,7 @@
 > Self-hosted MCP server and web console that lets an AI agent manage virtual machines on VMware ESXi, vSphere (vCenter) and Proxmox VE, plus KVM and Hyper-V. MIT licensed, written in TypeScript, runs on Node.js 24.
 
 - One MCP endpoint (`/mcp`, Streamable HTTP) covers every enrolled hypervisor. A2A and REST are also available.
+- MCP `tools/list` advertises core VM tools by default. Set `OPENSPHERE_MCP_TOOL_PROFILE=full` to advertise the full role-filtered list. The running server's `/llms.txt` lists all callable tools; invocation permissions are unchanged.
 - Every call needs a bearer token and follows the token's role. Read-only tokens cannot call tools that change anything.
 - Tools that make changes accept `dry_run` and return a plan, except `opensphere_acquire_console_ticket`.
 - Mission Control plans for several VMs run only after an administrator approves them by entering their password again.

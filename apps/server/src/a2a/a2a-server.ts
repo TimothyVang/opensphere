@@ -219,7 +219,7 @@ export function buildA2aAgentCard(issuer: string, principal?: AuthPrincipal, grp
     name: "OpenSphere Control Plane",
     description:
       'Multi-hypervisor virtualization control plane: VM lifecycle, DRS/HA, distributed firewall, backups, OVA export, ESXi-to-KVM planning. Deterministic (no LLM): send a data part {"skill":"<id>","arguments":{...}} or text "<id> {json}". Mutating skills accept dry_run=true. Results are application/json artifacts.',
-    version: "3.0.0",
+    version: "3.1.0",
     provider: { organization: "OpenSphere", url: issuer },
     documentationUrl: `${issuer}/api/v1/openapi.json`,
     supportedInterfaces: [

@@ -49,7 +49,7 @@ test("agent tools: MCP and A2A drive hostd host services (plans, live calls, RBA
   const bmcUrl = `http://127.0.0.1:${(bmc.address() as { port: number }).port}`;
   process.env.OPENSPHERE_ENABLE_LIVE_DRIVERS = "1";
   process.env.OPENSPHERE_HOSTD_TOKEN = "hostd-secret";
-  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false });
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, mcpToolProfile: "full" });
   const port = await app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${port}`;
   const login = async (u: string, p: string) =>

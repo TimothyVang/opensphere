@@ -35,7 +35,7 @@ test("MCP Terraform: saved destroy plan with storage warnings, single-use apply,
     OPENSPHERE_TERRAFORM_WORKSPACES: "default,lab,broken",
     FAKE_TF_LOG: log,
   });
-  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false });
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, mcpToolProfile: "full" });
   const port = await app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${port}`;
   try {

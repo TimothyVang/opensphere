@@ -5,12 +5,12 @@ license: MIT
 compatibility: Needs network access to an OpenSphere 3.x server and an OAuth 2.0 bearer token (client_credentials or a user token).
 metadata:
   mcp-server: io.github.TimothyVang/opensphere
-  version: "3.0.0"
+  version: "3.1.0"
 ---
 
 # Operating OpenSphere
 
-OpenSphere exposes the full RBAC-scoped tool catalog over MCP (`POST <server>/mcp`) and A2A (`<server>/a2a`, `<server>/a2a/rest`). Pick whichever your client speaks; behavior, permissions, and validation are identical.
+OpenSphere tools are callable over MCP (`POST <server>/mcp`) and A2A (`<server>/a2a`, `<server>/a2a/rest`) with the same permissions and validation. MCP `tools/list` advertises core VM tools by default, or the full role-filtered list if the server sets `OPENSPHERE_MCP_TOOL_PROFILE=full`. See `<server>/llms.txt` for other tools and call them by name if your role permits.
 
 ## Connect
 

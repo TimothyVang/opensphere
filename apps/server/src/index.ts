@@ -29,7 +29,7 @@ import { SqliteDbAdapter } from "./db/adapter.js";
 import { CONSOLE_PERMISSIONS, CONSOLE_VIEW_PERMISSIONS, EnterpriseRbacService, configureSecretKeyContext, formatAuditCef, isConsoleOnlyAllowedPath, roleAllowsSensitiveRead, vmAccess, type ResourceRef } from "./sso/rbac.js";
 import { MetricsTsdb } from "./observability/tsdb.js";
 import { AlertingEngine } from "./observability/alerting.js";
-import { OpenSphereMcpHandler, buildAgentCard, ALL_PROTOCOL_VERSIONS, MCP_TOOLS } from "./mcp/mcp-server.js";
+import { OpenSphereMcpHandler, buildAgentCard, ALL_PROTOCOL_VERSIONS, MCP_TOOLS, type McpToolProfile } from "./mcp/mcp-server.js";
 import { OpenSphereA2aHandler, CARD_JWKS_PATH } from "./a2a/a2a-server.js";
 import { startA2aGrpcServer, type A2aGrpcServer } from "./a2a/a2a-grpc.js";
 import { ARAZZO_MEDIA_TYPE, SERVER_CARD_MEDIA_TYPE, buildArazzo, buildArdManifest, buildMcpServerCard, buildRobotsTxt } from "./discovery/agent-discovery.js";
@@ -49,7 +49,7 @@ import { attachFleetOperator } from "./virtualization/fleet-operator.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, "../../web/dist");
-const OPENSPHERE_VERSION = "3.0.0";
+const OPENSPHERE_VERSION = "3.1.0";
 
 async function runParityHandlers(
   handlers: readonly ParityRestHandler[],
@@ -282,6 +282,7 @@ export interface OpenSphereAppOptions {
   trustProxy?: boolean;
   drivers?: HypervisorDriverRegistry;
   sampleExercise?: { vm_id: string; baseline: string };
+  mcpToolProfile?: McpToolProfile;
   /** Port for the A2A gRPC binding (0 = random). Omit to disable; env OPENSPHERE_A2A_GRPC_PORT. */
   grpcPort?: number;
 }
@@ -381,7 +382,8 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
   });
   const parityCtx = buildParityServerContext({ db: db.sqlite, dbPath, rbac, sso, fleet, sdn, drivers: driverRegistry, hostServices });
   const drainFleetOperator = attachFleetOperator(parityCtx, haLeader);
-  const mcp = new OpenSphereMcpHandler(sso, pki, fleet, scheduler, sdn, tickets, supervisor, undefined, undefined, hostServices, parityCtx, prefetchConsoleBackend);
+  const mcpToolProfile = opts.mcpToolProfile ?? (process.env.OPENSPHERE_MCP_TOOL_PROFILE === "full" ? "full" : "core");
+  const mcp = new OpenSphereMcpHandler(sso, pki, fleet, scheduler, sdn, tickets, supervisor, undefined, undefined, hostServices, parityCtx, prefetchConsoleBackend, mcpToolProfile);
   const ai = new AiAssistant(db.sqlite, dbPath, mcp);
   const a2a = new OpenSphereA2aHandler(db.sqlite, mcp);
   // ID-JAG (enterprise-managed auth) is opt-in per confidential client.

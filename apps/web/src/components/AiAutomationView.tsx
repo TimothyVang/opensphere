@@ -9,8 +9,8 @@ export function AiAutomationView({ token }: Props) {
   const [agentCard, setAgentCard] = useState<Record<string, unknown> | null>(null);
   const [mcpTools, setMcpTools] = useState<Array<{ name: string; description: string }>>([]);
   const [drivers, setDrivers] = useState<Array<Record<string, unknown>>>([]);
-  const [selectedTool, setSelectedTool] = useState("opensphere_drs_analyze");
-  const [toolArgs, setToolArgs] = useState('{"cluster_id":"cls-prod"}');
+  const [selectedTool, setSelectedTool] = useState("opensphere_inventory");
+  const [toolArgs, setToolArgs] = useState("{}");
   const [loaded, setLoaded] = useState(false);
   const [toolOut, setToolOut] = useState<string>("");
 
@@ -57,7 +57,7 @@ export function AiAutomationView({ token }: Props) {
         <div className="card">
           <div className="section-label" style={{ padding: 0 }}>MCP JSON-RPC 2.0</div>
           <div className="mono" style={{ fontSize: 12.5, marginTop: 6 }}>POST /mcp</div>
-          <div style={{ fontSize: 11.5, color: "var(--fg-muted)", marginTop: 4 }}>{mcpTools.length} RBAC-scoped tools exposed</div>
+          <div style={{ fontSize: 11.5, color: "var(--fg-muted)", marginTop: 4 }}>{mcpTools.length} RBAC-scoped tools advertised</div>
         </div>
         <div className="card">
           <div className="section-label" style={{ padding: 0 }}>Agent SSO</div>
@@ -82,7 +82,7 @@ export function AiAutomationView({ token }: Props) {
               <option key={t.name} value={t.name}>{t.name}</option>
             ))}
           </select>
-          <input aria-label="Tool arguments (JSON)" className="input mono" style={{ flex: 1 }} value={toolArgs} onChange={(e) => setToolArgs(e.target.value)} placeholder='{"cluster_id":"cls-prod"}' />
+          <input aria-label="Tool arguments (JSON)" className="input mono" style={{ flex: 1 }} value={toolArgs} onChange={(e) => setToolArgs(e.target.value)} placeholder="{}" />
           <button className="btn primary" onClick={invokeTool}><Play size={13} /> Execute MCP Tool</button>
         </div>
 

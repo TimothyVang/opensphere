@@ -67,11 +67,13 @@ After `npm ci`, let your client start the sample fleet itself over stdio. Replac
 claude mcp add opensphere-demo -- node --import file:///path/to/opensphere/node_modules/tsx/dist/loader.mjs /path/to/opensphere/apps/server/src/demo.ts --stdio
 ```
 
-The agent gets every tool as the sample administrator. The VMs are simulated, live hypervisor drivers are off, and the data is discarded when the client disconnects.
+The agent signs in as the sample administrator. The VMs are simulated, live hypervisor drivers are off, and the data is discarded when the client disconnects. Append `--full-tool-list` after `--stdio` if the client needs to discover every tool.
 
 ### Connect to a running server
 
-OpenSphere serves MCP over Streamable HTTP at `/mcp`. Start with the sample fleet and a read-only token:
+OpenSphere serves MCP over Streamable HTTP at `/mcp`. Clients discover a short list of core VM tools by default. To advertise the full role-filtered catalog, set `OPENSPHERE_MCP_TOOL_PROFILE=full` and restart the server. The setting changes discovery only: authorized clients can still call unlisted tools by name. The running server's `/llms.txt` documents the full catalog.
+
+Start with the sample fleet and a read-only token:
 
 1. Run `npm run demo` and sign in to the printed URL as `auditor`, using the `auditor` password it prints. This account is read-only.
 2. Open **More → SSO & PKI** and choose **Mint PAT**. The token is shown once, expires after 90 days and has the role of the account that created it.

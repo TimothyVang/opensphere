@@ -73,7 +73,7 @@ test("MCP browser tools drive a real Chrome: open, observe, fill, select, check,
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   process.env.OPENSPHERE_BROWSER_CDP_URL = chrome.ws;
   process.env.OPENSPHERE_BROWSER = "auto";
-  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false });
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, mcpToolProfile: "full" });
   const port = await app.listen(0, "127.0.0.1");
   const base = `http://127.0.0.1:${port}`;
   try {

@@ -245,7 +245,9 @@ test("SPEC-12: Object-scoped RBAC, ConsoleOnly leak closed, multi-tenant quotas,
     app.sso.recordAudit("admin", "vm.power", "vm-101", "success", { action: "on" }, "10.99.1.5", "tenant-b");
     assert.equal(app.sso.verifyAuditChain(false).valid, true);
     const cef = formatAuditCef(app.sso.listAudit(1)[0]!);
-    assert.match(cef, /^CEF:0\|OpenSphere\|ControlPlane\|3\.0\.0\|vm\.power\|.*src=10\.99\.1\.5/);
+    const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    assert.ok(cef.startsWith(`CEF:0|OpenSphere|ControlPlane|${version}|vm.power|`));
+    assert.match(cef, /src=10\.99\.1\.5/);
     // Tampering with IP in SQLite MUST break chain even when verifyAuditChain(false) is called!
     const lastSeq = Number((app.db.sqlite.prepare("SELECT MAX(seq) AS s FROM audit_events").get() as { s: number }).s);
     app.db.sqlite.prepare("UPDATE audit_events SET ip = '192.0.2.99' WHERE seq = ?").run(lastSeq);

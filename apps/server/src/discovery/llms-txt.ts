@@ -11,7 +11,7 @@ export function buildLlmsTxt(issuer: string): string {
   return [
     "# OpenSphere",
     "",
-    `> Self-hosted multi-hypervisor virtualization control plane (VMs, clusters, DRS/HA, distributed firewall, backups, OVA export, ESXi-to-KVM planning). Agents use MCP or A2A; both expose the same ${MCP_TOOLS.length} RBAC-scoped tools. Every mutating tool accepts dry_run=true and returns a validated plan.`,
+    `> Self-hosted multi-hypervisor virtualization control plane (VMs, clusters, DRS/HA, distributed firewall, backups, OVA export, ESXi-to-KVM planning). MCP and A2A can call the same ${MCP_TOOLS.length} tools subject to role permissions. MCP tools/list advertises core VM tools by default; set OPENSPHERE_MCP_TOOL_PROFILE=full to advertise the full role-filtered catalog.`,
     "",
     "Authenticate with an OAuth 2.0 bearer token (client_credentials for agents). Unauthenticated calls get 401 with a WWW-Authenticate header pointing at the protected-resource metadata.",
     "",

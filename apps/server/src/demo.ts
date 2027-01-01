@@ -50,6 +50,7 @@ async function runDemo(): Promise<void> {
       host: "127.0.0.1",
       port: 0,
       sampleExercise: { vm_id: "vm-101", baseline: "clean-baseline" },
+      mcpToolProfile: process.argv.includes("--full-tool-list") ? "full" : "core",
     });
     const { promise: stop, resolve } = Promise.withResolvers<void>();
     process.once("SIGINT", resolve);

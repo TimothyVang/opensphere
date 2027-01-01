@@ -1,7 +1,7 @@
 name: opensphere-server
 arch: "${GOARCH}"
 platform: linux
-version: "3.0.0"
+version: "3.1.0"
 section: admin
 priority: optional
 maintainer: "OpenSphere Maintainers <maintainers@opensphere.io>"

@@ -107,7 +107,7 @@ export const VM_DASHBOARD_HTML = `<!doctype html>
     });
   });
   request("ui/initialize", {
-    appInfo: { name: "opensphere-vm-dashboard", title: "OpenSphere VMs", version: "3.0.0" },
+    appInfo: { name: "opensphere-vm-dashboard", title: "OpenSphere VMs", version: "3.1.0" },
     appCapabilities: { availableDisplayModes: ["inline"] },
     protocolVersion: "${MCP_APPS_PROTOCOL_VERSION}"
   }).then(function () { notify("ui/notifications/initialized"); resize(); });
