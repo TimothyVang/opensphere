@@ -170,6 +170,8 @@ export class OpenSphereClient {
     driver: "simulator" | "hostd" | "kvm-ssh" | "hyperv" | "esxi-bridge" | "proxmox";
     cpu_cores?: number;
     memory_mb?: number;
+    /** SHA-256 certificate fingerprint (AA:BB:...) of an esxi-bridge host with a self-signed certificate. */
+    tls_fingerprint?: string;
   }) {
     return this.request<Record<string, unknown>>("/api/v1/hosts", {
       method: "POST",
