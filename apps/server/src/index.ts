@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { OpenSphereDB } from "./db/database.js";
 import { HostServices } from "./virtualization/host-services.js";
+import { McpSignIn, signInErrorPage, signInPage, signInPageHeaders, type SignInAccess } from "./sso/mcp-signin.js";
 import { SsoService, hasRole, audienceAllows, OAuthTokenError, type AuthPrincipal, type ProtectedResource, type Role } from "./sso/oidc.js";
 import { PkiService } from "./sso/pki.js";
 import { getHttp01ChallengeResponse, registerTlsReloader } from "./sso/acme.js";
@@ -300,6 +301,7 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
   configureSecretKeyContext(dbPath);
   const db = new OpenSphereDB(dbPath);
   const sso = new SsoService(db.sqlite);
+  const mcpSignIn = new McpSignIn(db.sqlite, sso);
   const rbac = new EnterpriseRbacService(db.sqlite);
   const pki = new PkiService(db.sqlite);
   const driverRegistry = opts.drivers ?? new HypervisorDriverRegistry();
@@ -888,6 +890,42 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         res.end(keyAuth);
         return;
       }
+      const isFormPost = req.method === "POST" && /^application\/x-www-form-urlencoded\b/i.test(String(req.headers["content-type"] || ""));
+      if (pathname === "/oauth2/authorize" && (req.method === "GET" || isFormPost)) {
+        const params = isFormPost ? await readBody(req) : Object.fromEntries(url.searchParams);
+        const sendPage = (status: number, html: string, formTarget?: string) => {
+          res.writeHead(status, signInPageHeaders(formTarget));
+          res.end(html);
+        };
+        const sendBrowserTo = (location: string) => {
+          res.writeHead(303, { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+          res.end();
+        };
+        const check = mcpSignIn.check(params, issuer);
+        if (check.kind === "reject") return sendPage(400, signInErrorPage(check.message));
+        if (check.kind === "redirect") return sendBrowserTo(check.location);
+        const { request } = check;
+        if (!isFormPost) return sendPage(200, signInPage(request), request.redirectUri);
+        if (params.decision === "deny") return sendBrowserTo(mcpSignIn.deny(request, issuer));
+        const username = String(params.username || "");
+        const access: SignInAccess = params.access === "operate" ? "operate" : "view";
+        const auth = sso.authenticateCredentials(username, String(params.password || ""), params.totp_code ? String(params.totp_code) : undefined, clientIp);
+        if (!auth.ok) {
+          return sendPage(auth.code === "too_many_attempts" ? 429 : 401, signInPage(request, { username, access, error: auth.detail }), request.redirectUri);
+        }
+        const location = mcpSignIn.approve(request, auth.user, access, issuer, clientIp);
+        if (!location) return sendPage(403, signInPage(request, { username, access, error: "This account cannot be used by connected apps." }), request.redirectUri);
+        return sendBrowserTo(location);
+      }
+      if (pathname === "/oauth2/register" && req.method === "POST") {
+        const body = await readBody(req);
+        try {
+          return sendJson(res, 201, mcpSignIn.register(body, clientIp));
+        } catch (err) {
+          if (!(err instanceof OAuthTokenError)) throw err;
+          return sendJson(res, err.status, { error: err.error, error_description: err.description });
+        }
+      }
       if (pathname === "/oauth2/authorize" && req.method === "POST") {
         const body = await readBody(req);
         const auth = sso.authenticateCredentials(
@@ -911,6 +949,14 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
       if (pathname === "/oauth2/token" && req.method === "POST") {
         const body = await readBody(req);
         const grant = String(body.grant_type || "");
+        if (grant === "refresh_token" || (grant === "authorization_code" && mcpSignIn.owns(body.code))) {
+          try {
+            return sendJson(res, 200, mcpSignIn.redeem(grant === "refresh_token" ? "refresh" : "code", body, issuer, clientIp));
+          } catch (err) {
+            if (!(err instanceof OAuthTokenError)) throw err;
+            return sendJson(res, err.status, { error: err.error, error_description: err.description });
+          }
+        }
         if (grant === "authorization_code") {
           const tokens = sso.exchangeAuthCode(
             {
@@ -986,9 +1032,13 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         return sendJson(res, 400, { error: "unsupported_grant_type", error_description: "The grant_type is not supported." });
       }
       if (pathname === "/oauth2/revoke" && req.method === "POST") {
+        const body = await readBody(req);
+        if (mcpSignIn.owns(body.token)) {
+          mcpSignIn.revoke(body.token, clientIp);
+          return sendJson(res, 200, {});
+        }
         const p = requireAuth(req, res, "ReadOnly", clientIp);
         if (!p) return;
-        const body = await readBody(req);
         const tok = body.token ? String(body.token) : String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
         return sendJson(res, 200, { revoked: sso.revokeJwt(tok, p.username, clientIp) });
       }

@@ -343,6 +343,27 @@ export class SsoService {
         used_at TEXT NOT NULL,
         PRIMARY KEY (issuer, jti)
       );
+      CREATE TABLE IF NOT EXISTS mcp_signin_clients (
+        client_id TEXT PRIMARY KEY,
+        client_name TEXT NOT NULL,
+        redirect_uris TEXT NOT NULL,
+        signed_in INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mcp_signin_grants (
+        token_hash TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        role TEXT NOT NULL,
+        session_version INTEGER NOT NULL,
+        code_challenge TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_signin_grants_grant ON mcp_signin_grants(grant_id);
       CREATE TABLE IF NOT EXISTS oidc_federation_states (
         state TEXT PRIMARY KEY,
         idp_id TEXT NOT NULL,
@@ -459,11 +480,13 @@ export class SsoService {
       token_endpoint: `${issuer}/oauth2/token`,
       userinfo_endpoint: `${issuer}/oauth2/userinfo`,
       revocation_endpoint: `${issuer}/oauth2/revoke`,
+      registration_endpoint: `${issuer}/oauth2/register`,
+      authorization_response_iss_parameter_supported: true,
       jwks_uri: `${issuer}/.well-known/jwks.json`,
       response_types_supported: ["code"],
       subject_types_supported: ["public"],
       id_token_signing_alg_values_supported: ["RS256"],
-      scopes_supported: ["openid", "profile", "email", "groups", "opensphere:api", "opensphere:admin"],
+      scopes_supported: ["openid", "profile", "email", "groups", "opensphere:api", "opensphere:mcp", "opensphere:admin"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
       code_challenge_methods_supported: ["S256"],
       grant_types_supported: ["authorization_code", "client_credentials", "refresh_token", JWT_BEARER_GRANT_TYPE],
@@ -667,7 +690,7 @@ export class SsoService {
     return null;
   }
 
-  private activeSessionUser(id: string) {
+  activeSessionUser(id: string) {
     return this.db.prepare("SELECT role, session_version FROM users WHERE id = ? AND status = 'active' AND COALESCE(disabled, 0) = 0")
       .get(id) as { role: Role; session_version: number } | undefined;
   }
@@ -695,6 +718,31 @@ export class SsoService {
       id_token,
       user: this.sanitizeUser(user),
     };
+  }
+
+  /** Access token for a browser sign-in by an MCP client. It stops working as soon as the sign-in is revoked. */
+  signMcpAccessToken(grant: { userId: string; role: Role; grantId: string; clientId: string; scope: string }, issuer: string, ttlSeconds: number): string {
+    const session = this.activeSessionUser(grant.userId);
+    const user = this.db.prepare("SELECT * FROM users WHERE id = ?").get(grant.userId) as UserRow | undefined;
+    if (!session || !user || !hasRole(session, grant.role)) throw new Error("User session is no longer active");
+    return signJwtRs256(
+      {
+        iss: issuer,
+        sub: user.id,
+        aud: `${issuer}/mcp`,
+        client_id: grant.clientId,
+        preferred_username: user.username,
+        email: user.email,
+        name: user.display_name,
+        role: grant.role,
+        scope: grant.scope,
+        grant_id: grant.grantId,
+        session_version: session.session_version,
+        token_use: "access",
+      },
+      this.keyPair,
+      ttlSeconds,
+    );
   }
 
   createAuthCode(params: {
@@ -1581,7 +1629,10 @@ export class SsoService {
       const current = this.activeSessionUser(payload.sub);
       if (!current || current.session_version !== (payload.session_version ?? 0)) return null;
       const narrowedFederatedGrant = typeof payload.idp === "string" && current.role === "Administrator" && role === "Operator";
-      if (current.role !== role && !narrowedFederatedGrant) return null;
+      // A browser sign-in may carry less than the user's own role, and ends when its grant is revoked.
+      const narrowedSignIn = typeof payload.grant_id === "string" && hasRole(current, role);
+      if (current.role !== role && !narrowedFederatedGrant && !narrowedSignIn) return null;
+      if (payload.grant_id !== undefined && !this.db.prepare("SELECT 1 FROM mcp_signin_grants WHERE grant_id = ?").get(String(payload.grant_id))) return null;
     }
     if (payload.jti) {
       const revoked = this.db.prepare("SELECT 1 FROM revoked_tokens WHERE jti = ?").get(String(payload.jti));
