@@ -57,6 +57,8 @@ Available actions depend on the driver and host capabilities. Live driver execut
 
 ## Connect an AI agent
 
+[![OpenSphere MCP server on Glama](https://glama.ai/mcp/servers/TimothyVang/opensphere/badges/score.svg)](https://glama.ai/mcp/servers/TimothyVang/opensphere)
+
 OpenSphere serves MCP over Streamable HTTP at `/mcp`. Start with the sample fleet and a read-only token:
 
 1. Run `npm run demo` and sign in to the printed URL as `auditor`, using the `auditor` password it prints. This account is read-only.
