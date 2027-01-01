@@ -490,6 +490,9 @@ export function SsoSecurityView({ token, currentRole, hosts = [] }: SsoSecurityV
         <table className="table">
           <thead><tr><th>Provider</th><th>Issuer URL</th><th>Who may sign in</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
+            {idps.length === 0 && (
+              <tr><td colSpan={5} style={{ color: "var(--fg-muted)" }}>No outside sign-in providers yet. Everyone signs in with a local account.</td></tr>
+            )}
             {idps.map((i) => (
               <tr key={String(i.id)}>
                 <td><strong>{String(i.name)}</strong></td>

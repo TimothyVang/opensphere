@@ -414,25 +414,33 @@ export function DatastoreBrowserView({
                     <td data-label="Capacity / Free" style={{ minWidth: 190 }}>
                       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                         <div className="between mono" style={{ fontSize: 12 }}>
-                          <span>{usedPct}% used · {freeGb} GiB free</span>
-                          <span style={{ color: "var(--fg-muted)" }}>{capGb} GiB total</span>
+                          {capGb > 0 ? (
+                            <>
+                              <span>{usedPct}% used · {freeGb} GiB free</span>
+                              <span style={{ color: "var(--fg-muted)" }}>{capGb} GiB total</span>
+                            </>
+                          ) : (
+                            <span style={{ color: "var(--fg-muted)" }}>Size not measured</span>
+                          )}
                         </div>
-                        <div
-                          style={{
-                            height: 6,
-                            borderRadius: 4,
-                            background: "var(--bg-subtle)",
-                            overflow: "hidden",
-                          }}
-                        >
+                        {capGb > 0 && (
                           <div
                             style={{
-                              width: `${usedPct}%`,
-                              height: "100%",
-                              background: barColor,
+                              height: 6,
+                              borderRadius: 4,
+                              background: "var(--bg-subtle)",
+                              overflow: "hidden",
                             }}
-                          />
-                        </div>
+                          >
+                            <div
+                              style={{
+                                width: `${usedPct}%`,
+                                height: "100%",
+                                background: barColor,
+                              }}
+                            />
+                          </div>
+                        )}
                       </div>
                     </td>
                     <td data-label="Mount URL" className="mono" style={{ fontSize: 12, color: "var(--fg-secondary)" }}>
@@ -441,6 +449,7 @@ export function DatastoreBrowserView({
                     <td>
                       <button
                         className="btn"
+                        style={{ whiteSpace: "nowrap" }}
                         aria-label={`Browse Files on ${String(ds.name)}`}
                         disabled={!canBrowse || busy}
                         onClick={() => openDatastoreInBrowser(ds)}
@@ -503,10 +512,10 @@ export function DatastoreBrowserView({
                         {netType}
                       </span>
                     </td>
-                    <td data-label="Switch" className="mono">{String(net.switch_name || "vSwitch0")}</td>
+                    <td data-label="Switch" className="mono">{String(net.switch_name || "Not reported")}</td>
                     <td data-label="VLAN" className="mono">{vlanId > 0 ? `VLAN ${vlanId}` : "Untagged (0)"}</td>
                     <td data-label="CIDR" className="mono" style={{ color: "var(--fg-secondary)" }}>
-                      {String(net.cidr || "0.0.0.0/0")}
+                      {net.cidr && net.cidr !== "0.0.0.0/0" ? String(net.cidr) : "Not reported"}
                     </td>
                   </tr>
                 );

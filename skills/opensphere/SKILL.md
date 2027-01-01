@@ -15,6 +15,7 @@ OpenSphere exposes the full RBAC-scoped tool catalog over MCP (`POST <server>/mc
 ## Connect
 
 1. Get a token: `POST <server>/oauth2/token` with `grant_type=client_credentials`, your `client_id`/`client_secret`, `scope=opensphere:api`. An unauthenticated call returns 401 with `WWW-Authenticate: Bearer resource_metadata=...`, which OAuth-aware MCP clients follow automatically.
+   Clients that sign a person in through the browser, such as ChatGPT, need no token: give them `<server>/mcp` and they follow that header to the sign-in page. The person picks "Look only" (`ReadOnly`) or "Look and change VMs" (`Operator`); administrator tools are never available this way.
 2. MCP: add `<server>/mcp` as a Streamable HTTP server with `Authorization: Bearer <token>`. A2A: load `<server>/.well-known/agent-card.json` (signed; verify against `/.well-known/a2a-card-jwks.json`).
 3. Discovery documents: `<server>/mcp/server-card`, `<server>/.well-known/ard.json`, `<server>/llms.txt`.
 

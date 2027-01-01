@@ -1326,13 +1326,20 @@ export function createOpenSphereApp(opts: OpenSphereAppOptions = {}) {
         const body = await readBody(req);
         return replyIdem(201, fleet.registerHost(body as Parameters<FleetEngine["registerHost"]>[0], p.username));
       }
-      const hostAction = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/(maintenance|probe|sync|failover-ha|recover|migrate-from-esxi)$/);
+      const hostAction = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/(maintenance|fingerprint|probe|sync|failover-ha|recover|migrate-from-esxi)$/);
       if (hostAction && req.method === "POST") {
         const hostId = decodeURIComponent(hostAction[1]);
         const op = hostAction[2];
         const minRole: Role = op === "probe" || op === "sync" || op === "migrate-from-esxi" ? "Operator" : "Administrator";
         const p = requireAuth(req, res, minRole, clientIp);
         if (!p) return;
+        if (op === "fingerprint") {
+          const { tls_fingerprint: pin } = await readBody(req);
+          if (pin !== null && typeof pin !== "string") {
+            return sendJson(res, 400, { error: "tls_fingerprint must be a SHA-256 fingerprint, or null to remove it" });
+          }
+          return sendJson(res, 200, fleet.setHostFingerprint(hostId, pin, p.username));
+        }
         if (op === "maintenance") {
           const body = await readBody(req);
           return sendJson(res, 200, fleet.toggleHostMaintenance(hostId, Boolean(body.enabled), p.username));

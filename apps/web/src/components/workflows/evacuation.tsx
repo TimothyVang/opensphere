@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRightLeft, Eye, Play, RefreshCw, RotateCcw, Square } from "lucide-react";
 import type { WorkflowPanelProps } from "./types";
+import { freeSpaceText } from "../../format";
 
 type Json = Record<string, unknown>;
 type Mode = "host" | "datastore";
@@ -232,7 +233,7 @@ export function EvacuationWorkflow({ token, isAdmin, hosts, datastores, vms, onR
             {sources.map((s) => (
               <option key={String(s.id)} value={String(s.id)}>
                 {String(s.name)}
-                {mode === "host" ? ` (${String(s.driver)}${Number(s.maintenance_mode) === 1 ? ", maintenance" : ""})` : ` (${String(s.free_gb)} GB free)`}
+                {mode === "host" ? ` (${String(s.driver)}${Number(s.maintenance_mode) === 1 ? ", maintenance" : ""})` : ` (${freeSpaceText(s)})`}
               </option>
             ))}
           </select>

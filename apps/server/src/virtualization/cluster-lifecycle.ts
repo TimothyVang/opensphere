@@ -227,7 +227,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_cluster_upgrade",
     title: "Plan or execute rolling cluster OS/hypervisor upgrades",
-    description: "vLCM replacement for hostd, Proxmox, KVM, and ESXi clusters: preflight -> maintenance -> evacuate -> patch -> health verify -> exit maintenance with automatic halt on failure.",
+    description: "Patch every host in a cluster, one at a time. Use action=plan first to check and save an upgrade plan, action=run to carry it out, and action=status or list to follow it. For each host it enters maintenance mode, moves the VMs away, patches, checks health and returns the host to service; it stops at the first failure. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     tags: ["lifecycle", "patching", "upgrade", "cluster"],

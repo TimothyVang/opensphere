@@ -14,6 +14,7 @@ import type {
   ConsoleEndpointInfo,
   DriverExecutionResult,
   FetchLike,
+  HostHardware,
   HostProbeResult,
   HypervisorAdapter,
   HypervisorHost,
@@ -160,6 +161,21 @@ export class ProxmoxAdapter implements HypervisorAdapter {
     } catch (err) {
       return { ...base, reachable: false, hypervisor_version: "unreachable", latency_ms: Date.now() - t0, live_executed: true, detail: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /** An enrolled endpoint is one host here, so a cluster counts as the sum of its nodes that are online. */
+  async readHardware(host: HypervisorHost): Promise<HostHardware | null> {
+    const client = this.clientFor(host);
+    const nodes = (await this.track(host, () => client.listNodes())).filter((n) => n.maxcpu && n.maxmem);
+    if (!nodes.length) return null;
+    const cores = nodes.reduce((sum, n) => sum + (n.maxcpu ?? 0), 0);
+    const busy = nodes.reduce((sum, n) => sum + (n.maxcpu ?? 0) * (n.cpu ?? 0), 0);
+    return {
+      cpu_cores: cores,
+      cpu_usage_pct: Number(((busy / cores) * 100).toFixed(1)),
+      memory_mb: Math.round(nodes.reduce((sum, n) => sum + (n.maxmem ?? 0), 0) / MiB),
+      memory_used_mb: Math.round(nodes.reduce((sum, n) => sum + (n.mem ?? 0), 0) / MiB),
+    };
   }
 
   async listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]> {

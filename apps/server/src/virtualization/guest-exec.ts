@@ -330,7 +330,7 @@ function isGuestTask(task: Record<string, unknown>): boolean {
 export function visibleTaskRow(task: Record<string, unknown>, principal: AuthPrincipal, canReadVm: (vmId: string) => boolean): Record<string, unknown> | null {
   if (principal.role === "Administrator") return task;
   // A deleted VM has no permissions left to check, so the delete stays visible to whoever ran it.
-  const ownDelete = task.action === "vm.delete" && task.actor === principal.username;
+  const ownDelete = task.action === "vm.delete" && (task.actor === principal.username || task.actor === `agent:${principal.username}`);
   if (task.target_type === "vm" && !ownDelete && !canReadVm(String(task.target_id))) return null;
   if (!isGuestTask(task)) return task;
   const { detail: _detail, checkpoint_json: _checkpoint, result_json: _result, ...metadata } = task;

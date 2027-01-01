@@ -537,6 +537,23 @@ function fillRect(fb: Buffer, x: number, y: number, w: number, h: number, r: num
   }
 }
 
+/** Characters of the 5x7 font (6 px each) that fit between the 14 px margins. */
+const CONSOLE_COLUMNS = 126;
+
+/** Break text at spaces so a message wider than the console is not cut off. */
+export function wrapConsoleText(text: string, columns = CONSOLE_COLUMNS): string[] {
+  const lines: string[] = [];
+  let rest = text.trim();
+  while (rest.length > columns) {
+    const space = rest.lastIndexOf(" ", columns);
+    const end = space > 0 ? space : columns;
+    lines.push(rest.slice(0, end));
+    rest = rest.slice(end).trimStart();
+  }
+  lines.push(rest);
+  return lines;
+}
+
 function drawText(fb: Buffer, x: number, y: number, text: string, r: number, g: number, b: number, scale = 1): void {
   let cx = x;
   for (const ch of text) {
@@ -871,7 +888,7 @@ function attachBuiltinConsole(
     ? [
         `NO LIVE CONSOLE - this is not the guest's screen.`,
         `Guest: ${initialVm.name} | OpenSphere could not reach the hypervisor's display.`,
-        `Reason: ${String(unavailableReason).slice(0, 110)}`,
+        ...wrapConsoleText(`Reason: ${String(unavailableReason)}`),
         `--------------------------------------------------------------------------------`,
         `Keyboard and mouse input is discarded until a live console is available.`,
       ]
@@ -954,7 +971,7 @@ function attachBuiltinConsole(
       let y = 60;
       for (const line of lines) {
         const col: [number, number, number] = line.startsWith("NO LIVE") ? [240, 120, 120] : line.startsWith("[ DROP") ? [232, 168, 72] : [206, 216, 228];
-        drawText(fb, 14, y, line.slice(0, 126), ...col, 1);
+        drawText(fb, 14, y, line.slice(0, CONSOLE_COLUMNS), ...col, 1);
         y += 15;
       }
     } else if (vm.power_state !== "poweredOn") {
@@ -968,7 +985,7 @@ function attachBuiltinConsole(
         const isOk = line.startsWith("[  OK");
         const isPrompt = line.startsWith("root@");
         const col: [number, number, number] = isOk ? [96, 220, 158] : isPrompt ? [116, 198, 255] : [206, 216, 228];
-        drawText(fb, 14, y, line.slice(0, 126), ...col, 1);
+        drawText(fb, 14, y, line.slice(0, CONSOLE_COLUMNS), ...col, 1);
         y += 15;
       }
       // Active input prompt + cursor block

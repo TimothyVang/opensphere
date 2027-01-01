@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { ArrowRightLeft, Box, Copy, Disc, HardDrive, Layers, Play, RefreshCw, X } from "lucide-react";
+import { freeSpaceText } from "../format";
 
 export interface TemplatesLibraryViewProps {
   token: string;
@@ -522,7 +523,7 @@ export function TemplatesLibraryView({
                                 >
                                   {dsOptions.map((d) => (
                                     <option key={String(d.id)} value={String(d.id)}>
-                                      {String(d.name)} ({String(d.free_gb)} GB free)
+                                      {String(d.name)} ({freeSpaceText(d)})
                                     </option>
                                   ))}
                                 </select>
@@ -732,7 +733,7 @@ export function TemplatesLibraryView({
                                 >
                                   {dsOptions.map((d) => (
                                     <option key={String(d.id)} value={String(d.id)}>
-                                      {String(d.name)} ({String(d.free_gb)} GB free)
+                                      {String(d.name)} ({freeSpaceText(d)})
                                     </option>
                                   ))}
                                 </select>

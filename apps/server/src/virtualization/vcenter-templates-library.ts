@@ -9,6 +9,7 @@ import {
 } from "../drivers/vcenter/templates-library.js";
 import type { RemoteLibraryInfo } from "../drivers/vcenter/types.js";
 import type { ParityHttpHelpers, ParityRestHandler, ParityServerContext } from "./parity-context.js";
+import { randomVmMac, UNKNOWN_MAC } from "./mac.js";
 
 export interface ContentLibrarySyncResult {
   host_id: string;
@@ -55,11 +56,6 @@ function inferGuestOsFromLibraryItem(name: string, description: string, itemType
 function allocateSimulatedIp(cidr: string): string {
   const prefix = cidr.split("/")[0]?.split(".").slice(0, 3).join(".") || "10.0.0";
   return `${prefix}.${100 + Math.floor(Math.random() * 140)}`;
-}
-
-function generateSimulatedMac(): string {
-  const bytes = crypto.randomBytes(3).toString("hex").match(/.{2}/g);
-  return `00:50:56:${(bytes ?? ["01", "02", "03"]).join(":")}`;
 }
 
 export async function syncHostContentLibraries(
@@ -327,7 +323,7 @@ export async function cloneVmAsTemplate(
   const now = new Date().toISOString();
   const owner = actor.replace(/^agent:/, "") || null;
   const simulated = host.driver === "simulator";
-  const mac = simulated ? generateSimulatedMac() : "00:00:00:00:00:00";
+  const mac = simulated ? randomVmMac() : UNKNOWN_MAC;
 
   ctx.db
     .prepare(
@@ -456,7 +452,7 @@ export async function deployVmFromTemplateRow(
   const powerOn = Boolean(input.power_on);
   const powerState = powerOn ? "poweredOn" : "poweredOff";
   const simulated = targetHost.driver === "simulator";
-  const mac = simulated ? generateSimulatedMac() : "00:00:00:00:00:00";
+  const mac = simulated ? randomVmMac() : UNKNOWN_MAC;
   const ip = simulated && powerOn && !netRow.isolated ? allocateSimulatedIp(netRow.cidr) : null;
   const newId = `vm-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();

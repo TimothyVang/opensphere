@@ -11,6 +11,7 @@ import {
   libvirtDomainUuid,
   SnapshotIdentityError,
   ALL_DRIVER_KINDS,
+  EsxiBridgeAdapter,
   type ConsoleEndpointInfo,
   type DriverExecutionResult,
   type DriverKind,
@@ -23,6 +24,8 @@ import {
   type RemoteVmSummary,
   type VmReconfigure,
 } from "../drivers/index.js";
+import { normalizeFingerprint } from "../drivers/proxmox/client.js";
+import { endpointOf } from "../drivers/vcenter/pinned-fetch.js";
 import { recordBackupPruneMetric, recordOvaExportMetric } from "../observability/metrics.js";
 import type { EsxiMigrationOptions } from "../drivers/esxi-to-kvm.js";
 import { buildParityServerContext } from "./parity-context.js";
@@ -30,6 +33,7 @@ import { syncHostStorageAndNetworks } from "./vcenter-storage-network.js";
 import { syncHostHardwareStats, recordTelemetrySample } from "./vcenter-monitoring.js";
 import { syncHostContentLibraries } from "./vcenter-templates-library.js";
 import { SdnAndDataProtection } from "./sdn.js";
+import { randomVmMac, UNKNOWN_MAC } from "./mac.js";
 
 interface ClusterHostdState {
   runningByVm: Map<string, Set<string>>;
@@ -340,6 +344,24 @@ export class FleetEngine {
     this.db
       .prepare(`UPDATE tasks SET status = 'error', detail = COALESCE(detail, '') || ' [interrupted: OpenSphere restarted before the hypervisor answered]', completed_at = ? WHERE ${restartWhere}`)
       .run(new Date().toISOString());
+    this.shareHostPins();
+  }
+
+  /** Lets the ESXi adapter look up the certificate fingerprint pinned on an enrolled host. */
+  private shareHostPins(): void {
+    const esxi = this.drivers.get("esxi-bridge");
+    if (!(esxi instanceof EsxiBridgeAdapter)) return;
+    esxi.usePins((endpoint) => {
+      const pinned = this.db
+        .prepare("SELECT address, tls_fingerprint FROM hosts WHERE driver = 'esxi-bridge' AND tls_fingerprint IS NOT NULL")
+        .all();
+      for (const { address, tls_fingerprint } of pinned) {
+        if (typeof address !== "string" || typeof tls_fingerprint !== "string") continue;
+        const url = address.includes("://") ? address : `https://${address}`;
+        if (URL.canParse(url) && endpointOf(new URL(url)) === endpoint) return tls_fingerprint;
+      }
+      return null;
+    });
   }
 
   /** Attach an external hypervisor task reference + durable checkpoint so HA failover or restart can resume polling. */
@@ -413,6 +435,7 @@ export class FleetEngine {
 
   setDriverRegistry(registry: HypervisorDriverRegistry): void {
     this.drivers = registry;
+    this.shareHostPins();
   }
 
   getDriverRegistry(): HypervisorDriverRegistry {
@@ -502,8 +525,8 @@ export class FleetEngine {
       vcpus: vm.vcpus,
       memory_mb: vm.memory_mb,
       disk_gb: vm.disk_gb,
-      mac_address: vm.mac_address,
-      network_name: net?.name,
+      mac_address: vm.mac_address === UNKNOWN_MAC ? undefined : vm.mac_address, // let the host pick one; sync reads it back
+      network_name: vm.network_id?.startsWith("net-import-") ? undefined : net?.name, // a stand-in, not a network on the host
       datastore_path: ds?.mount_path,
       power_state: vm.power_state,
     };
@@ -905,7 +928,7 @@ export class FleetEngine {
         }
         if (r.power_state === "unknown") continue;
         const id = `vm-${crypto.randomUUID().slice(0, 8)}`;
-        const mac = r.mac_address ?? "00:00:00:00:00:00";
+        const mac = r.mac_address ?? UNKNOWN_MAC;
         const isTemplate = r.is_template ? 1 : 0;
         insStmt.run(id, hostId, datastoreId, networkId, r.name, r.guest_os ?? "Unknown", r.vcpus ?? 1, r.memory_mb ?? 1024, r.disk_gb ?? 0, r.power_state, r.ip_address ?? null, mac, r.tools_status ?? "toolsNotRunning", isTemplate, `Imported from ${host.name}`, r.external_id, now);
         imported++;
@@ -974,16 +997,16 @@ export class FleetEngine {
       const owner = r.external_id ? owners.get(`${r.external_id}\u0000${r.name}`) ?? null : null;
       if (owner !== r.managed_by) this.db.prepare("UPDATE vms SET managed_by = ? WHERE id = ?").run(owner, r.id);
     }
+    const pctx = buildParityServerContext({
+      db: this.db,
+      sso: this.sso,
+      fleet: this,
+      sdn: new SdnAndDataProtection(this.db, this, this.sso),
+      drivers: this.drivers,
+    });
+    await syncHostHardwareStats(pctx, hostId).catch(() => undefined);
     if (host.driver === "esxi-bridge") {
-      const pctx = buildParityServerContext({
-        db: this.db,
-        sso: this.sso,
-        fleet: this,
-        sdn: new SdnAndDataProtection(this.db, this, this.sso),
-        drivers: this.drivers,
-      });
       await syncHostStorageAndNetworks(pctx, hostId, actor).catch(() => undefined);
-      await syncHostHardwareStats(pctx, hostId).catch(() => undefined);
       await syncHostContentLibraries(pctx, hostId, actor).catch(() => undefined);
     }
     return { host_id: hostId, imported, updated, removed, total: remote.length };
@@ -1486,7 +1509,7 @@ export class FleetEngine {
     const powerState = input.power_on ? "poweredOn" : "poweredOff";
     // Simulator hosts get a plausible demo identity. Real hosts get none until the hypervisor reports it (inventory sync).
     const simulatedHost = host.driver === "simulator";
-    const mac = simulatedHost ? `00:50:56:${crypto.randomBytes(3).toString("hex").match(/.{2}/g)!.join(":")}` : "00:00:00:00:00:00";
+    const mac = simulatedHost ? randomVmMac() : UNKNOWN_MAC;
     const ip = simulatedHost && powerState === "poweredOn" && !net.isolated ? this.allocateIp(net.cidr) : null;
     this.db
       .prepare(
@@ -1557,7 +1580,7 @@ export class FleetEngine {
 
     const id = `vm-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
-    const mac = `00:50:56:${crypto.randomBytes(3).toString("hex").match(/.{2}/g)!.join(":")}`;
+    const mac = randomVmMac();
     const powerState = input.power_on ? "poweredOn" : "poweredOff";
     const net = this.db.prepare("SELECT cidr, isolated FROM networks WHERE id = ?").get(input.network_id) as { cidr: string; isolated: number } | undefined;
     const ip = powerState === "poweredOn" && net && !net.isolated ? this.allocateIp(net.cidr) : null;
@@ -1572,7 +1595,7 @@ export class FleetEngine {
       memory_mb: input.memory_mb ?? 4096,
       disk_gb: input.disk_gb ?? 40,
       mac_address: mac,
-      network_name: netRow?.name,
+      network_name: input.network_id.startsWith("net-import-") ? undefined : netRow?.name,
       datastore_path: ds?.mount_path,
       power_state: powerState,
     };
@@ -1892,11 +1915,13 @@ export class FleetEngine {
     });
 
     const cloneId = `vm-${crypto.randomUUID().slice(0, 8)}`;
+    const mac = randomVmMac();
     const targetSpec: HypervisorVmSpec = {
       ...this.toVmSpec(src),
       id: cloneId,
       name: newName,
       power_state: "poweredOff",
+      mac_address: mac,
     };
 
     const driverRes = await this.drivers.get(host.driver).cloneVm(host, this.toVmSpec(src), targetSpec);
@@ -1906,7 +1931,6 @@ export class FleetEngine {
     }
 
     const now = new Date().toISOString();
-    const mac = `00:50:56:${crypto.randomBytes(3).toString("hex").match(/.{2}/g)!.join(":")}`;
     this.db
       .prepare(
         `
@@ -2274,6 +2298,7 @@ export class FleetEngine {
       cpu_cores?: number;
       memory_mb?: number;
       hypervisor_version?: string;
+      tls_fingerprint?: string;
     },
     actor: string,
   ) {
@@ -2283,6 +2308,7 @@ export class FleetEngine {
     }
     const safeName = assertSafeIdentifier(input.name, "host name");
     const safeAddress = assertSafeHostAddress(input.address, "host address");
+    const pin = this.checkHostPin(input.tls_fingerprint, input.driver);
     const cluster = this.db.prepare("SELECT id FROM clusters WHERE id = ?").get(input.cluster_id);
     if (!cluster) throw new Error(`Cluster ${input.cluster_id} not found`);
 
@@ -2291,8 +2317,8 @@ export class FleetEngine {
     this.db
       .prepare(
         `
-      INSERT INTO hosts (id, cluster_id, name, address, driver, cpu_model, cpu_cores, cpu_usage_pct, memory_mb, memory_used_mb, status, maintenance_mode, hypervisor_version, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 5.0, ?, 2048, 'connected', 0, ?, ?)
+      INSERT INTO hosts (id, cluster_id, name, address, driver, cpu_model, cpu_cores, cpu_usage_pct, memory_mb, memory_used_mb, status, maintenance_mode, hypervisor_version, tls_fingerprint, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 5.0, ?, 2048, 'connected', 0, ?, ?, ?)
     `,
       )
       .run(
@@ -2305,6 +2331,7 @@ export class FleetEngine {
         input.cpu_cores ?? 32,
         input.memory_mb ?? 131072,
         input.hypervisor_version || `${input.driver} managed host`,
+        pin,
         now,
       );
     const host = this.db.prepare("SELECT * FROM hosts WHERE id = ?").get(id);
@@ -2312,6 +2339,26 @@ export class FleetEngine {
     this.sso.recordAudit(actor, "host.register", id, "success", { name: safeName, driver: input.driver, address: safeAddress });
     this.emit("host.registered", { host });
     return host;
+  }
+
+  private checkHostPin(fingerprint: string | null | undefined, driver: string): string | null {
+    if (!fingerprint) return null;
+    if (driver !== "esxi-bridge") throw new Error(`tls_fingerprint is only used by esxi-bridge hosts, not ${driver}`);
+    const pin = normalizeFingerprint(fingerprint);
+    if (!pin) throw new Error("Invalid tls_fingerprint: expected a SHA-256 fingerprint (AA:BB:... 32 bytes)");
+    return pin;
+  }
+
+  /** Replaces the pinned certificate fingerprint after a host's certificate changed; null goes back to normal checks. */
+  setHostFingerprint(hostId: string, fingerprint: string | null, actor: string) {
+    const host = this.db.prepare("SELECT name, driver FROM hosts WHERE id = ?").get(hostId);
+    if (!host) throw new Error(`Host ${hostId} not found`);
+    const pin = this.checkHostPin(fingerprint, String(host.driver));
+    this.db.prepare("UPDATE hosts SET tls_fingerprint = ? WHERE id = ?").run(pin, hostId);
+    this.sso.recordAudit(actor, "host.fingerprint", hostId, "success", { name: host.name, tls_fingerprint: pin });
+    const updated = this.db.prepare("SELECT * FROM hosts WHERE id = ?").get(hostId);
+    this.emit("host.updated", { host: updated });
+    return updated;
   }
 
   /** The inventory VM a migration request names: by id, or by exact name on the source host. Undefined: not in inventory. */
@@ -2467,7 +2514,7 @@ export class FleetEngine {
       }
       const now = new Date().toISOString();
       // Keep the source MAC when it is known (the pipeline preserved it on the target NIC).
-      const mac = plan.vm.mac_address ?? `00:50:56:${crypto.randomBytes(3).toString("hex").match(/.{2}/g)!.join(":")}`;
+      const mac = plan.vm.mac_address ?? randomVmMac();
       const powerState = input.start_on_target ? "poweredOn" : "poweredOff";
       const net = this.db.prepare("SELECT cidr, isolated FROM networks WHERE id = ?").get(networkId) as { cidr: string; isolated: number } | undefined;
       const ip = powerState === "poweredOn" && net && !net.isolated ? this.allocateIp(net.cidr) : null;

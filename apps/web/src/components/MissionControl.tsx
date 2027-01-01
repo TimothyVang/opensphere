@@ -5,6 +5,7 @@ import { ConfirmIdentity, type IdentityProof } from "./ConfirmIdentity";
 import { FleetMissionForm } from "./FleetMissionForm";
 import { FleetMissionReview, MissionList } from "./FleetMissionReview";
 import { FleetPreview } from "./FleetPreview";
+import { vmUsage } from "../format";
 import "../styles/mission-control.css";
 
 const API = "/api/v1/fleet-operator";
@@ -338,8 +339,8 @@ export function MissionControl({ token, vms, hosts, isAdmin, onConsole, onAskAi 
                     </div>
                     <p className="mission-vm-meta mission-muted"><code className="mono">{id}</code> · {host}{driver && ` · ${driver}`}{vm.ip_address ? ` · ${String(vm.ip_address)}` : ""}{tools && ` · ${tools}`}{driver === "simulator" && " · Simulated telemetry"}</p>
                     <div className="mission-vm-metrics">
-                      <Utilization label="CPU" usage={vm.cpu_usage_pct} capacity={`${vm.vcpus ?? "—"} vCPU`} />
-                      <Utilization label="RAM" usage={vm.memory_usage_pct} capacity={memory} />
+                      <Utilization label="CPU" usage={vmUsage(vm, "cpu_usage_pct")} capacity={`${vm.vcpus ?? "—"} vCPU`} />
+                      <Utilization label="RAM" usage={vmUsage(vm, "memory_usage_pct")} capacity={memory} />
                     </div>
                     <div className="mission-actions">
                       {on && <button type="button" className="btn" aria-pressed={preview} aria-label={`Preview ${name}`} disabled={!preview && previews.length >= MAX_PREVIEWS} onClick={() => togglePreview(id)}><Eye size={14} aria-hidden="true" /> {preview ? "Stop preview" : "Preview"}</button>}

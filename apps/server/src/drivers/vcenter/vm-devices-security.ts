@@ -90,14 +90,14 @@ export async function getVmDevicesAndSecurity(transport: VcenterTransport, host:
   if (!transport.canExecuteLiveHttp()) return { devices: [], extra_config: {}, encrypted: false, enable_logging: null, storage_policy: null };
   const [props, policy] = await Promise.all([
     transport.withSoap(host, async soap => (await soap.retrieveProps("VirtualMachine", [ref], ["config.hardware.device", "config.extraConfig", "config.keyId", "config.flags.enableLogging"]))[0]),
-    transport.withRest(host, async call => {
+    transport.withRestOr<unknown>(host, async call => {
       const path = `/api/vcenter/vm/${encodeURIComponent(ref)}/storage/policy`;
       const response = await call("GET", path);
       if (response.status === 404) return null;
       if (!response.ok) throw new Error(`vCenter GET ${path}: ${await VcenterTransport.errorText(response)}`);
       const body = (await response.text()).trim();
       return body ? JSON.parse(body) as unknown : null;
-    }),
+    }, () => null),
   ]);
   if (!props) throw new Error(`VM ${ref} not found`);
   const devices = deviceBlocks(props.props.get("config.hardware.device") ?? "").flatMap(block => {
@@ -190,7 +190,7 @@ export async function listHostPassthroughDevices(transport: VcenterTransport, ho
 
 export async function listVcenterStoragePolicies(transport: VcenterTransport, host: HypervisorHost): Promise<unknown[]> {
   if (!transport.canExecuteLiveHttp()) return [];
-  const result = unwrap(await transport.withRest(host, call => transport.restJson<unknown>(call, "GET", "/api/vcenter/storage/policies")));
+  const result = unwrap(await transport.withRestOr<unknown>(host, call => transport.restJson<unknown>(call, "GET", "/api/vcenter/storage/policies"), () => []));
   if (!Array.isArray(result)) throw new Error("Invalid vCenter storage policy response");
   return result;
 }
@@ -259,7 +259,7 @@ export async function registerVmxOnHost(transport: VcenterTransport, host: Hyper
   if (spec.as_template !== undefined && typeof spec.as_template !== "boolean") throw new Error("Invalid template flag");
   const commands = [{ cmd: "SOAP RegisterVM_Task", args: [`${transport.baseUrl(host)}/sdk`, spec.vmx_datastore_path] }];
   if (!transport.canExecuteLiveHttp()) return transport.dryRun("registerVmxOnHost", commands, "vCenter registration prepared");
-  const { folder, hostRef } = await transport.withRest(host, async call => {
+  const { folder, hostRef } = await transport.withRestOr(host, async call => {
     const [foldersRaw, hostsRaw] = await Promise.all([
       transport.restJson<unknown>(call, "GET", "/api/vcenter/folder?type=VIRTUAL_MACHINE"),
       transport.restJson<unknown>(call, "GET", "/api/vcenter/host"),
@@ -282,7 +282,7 @@ export async function registerVmxOnHost(transport: VcenterTransport, host: Hyper
     const hostRef = selected?.host;
     if (typeof folder !== "string" || typeof hostRef !== "string") throw new Error("vCenter registration placement is incomplete");
     return { folder: assertVcenterSafeId(folder, "folder reference"), hostRef: assertVcenterSafeId(hostRef, "host reference") };
-  });
+  }, () => ({ folder: "ha-folder-vm", hostRef: "ha-host" }));
   const result = await transport.withSoap(host, async soap => {
     let pool = "";
     if (!spec.as_template) {

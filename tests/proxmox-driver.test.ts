@@ -286,6 +286,9 @@ test("Proxmox VE end to end: enroll over MCP (dry_run + real), list, sync, PBS s
     const hostRow = ((await api("GET", "/api/v1/inventory")).json.hosts as Json[]).find((h) => h.id === srcHostId)!;
     assert.equal(hostRow.driver, "proxmox");
     assert.equal(hostRow.cpu_cores, 32);
+    assert.equal(hostRow.memory_mb, 128 * 1024, "sum of both nodes");
+    assert.equal(hostRow.memory_used_mb, 16 * 1024);
+    assert.equal(hostRow.cpu_usage_pct, 7.5);
     const vms = ((await api("GET", "/api/v1/inventory")).json.vms as Json[]).filter((v) => v.host_id === srcHostId);
     assert.deepEqual(vms.map((v) => v.name).sort(), ["db-01", "dns-ct", "tmpl-ubuntu", "web-01"]);
 

@@ -248,6 +248,7 @@ export function MigrateVmModal({
   const insufficientSpace =
     (mode === "storage" || mode === "both") &&
     selectedDatastore !== null &&
+    selectedDatastore.capacityGb > 0 &&
     selectedDatastore.freeGb < vmDiskGb;
 
   const missingComputeTarget =
@@ -687,7 +688,7 @@ export function MigrateVmModal({
                 ) : (
                   selectableDatastores.map((ds) => (
                     <option key={ds.key} value={ds.key}>
-                      {ds.name} ({ds.type}) — {ds.freeGb} GB free / {ds.capacityGb} GB
+                      {ds.name} ({ds.type}) — {ds.capacityGb > 0 ? `${ds.freeGb} GiB free / ${ds.capacityGb} GiB` : "size not measured"}
                     </option>
                   ))
                 )}
@@ -697,14 +698,14 @@ export function MigrateVmModal({
             {selectedDatastore && (
               <div className="between" style={{ fontSize: 12 }}>
                 <span style={{ color: "var(--fg-secondary)" }}>
-                  Required disk capacity: <strong className="mono">{vmDiskGb} GB</strong> · Available:{" "}
-                  <strong className="mono">{selectedDatastore.freeGb} GB</strong>
+                  Required disk capacity: <strong className="mono">{vmDiskGb} GiB</strong> · Available:{" "}
+                  <strong className="mono">{selectedDatastore.capacityGb > 0 ? `${selectedDatastore.freeGb} GiB` : "not measured"}</strong>
                 </span>
                 {insufficientSpace ? (
                   <span className="badge err">
                     <AlertTriangle size={12} /> Insufficient free space
                   </span>
-                ) : (
+                ) : selectedDatastore.capacityGb > 0 && (
                   <span className="badge ok">
                     <CheckCircle2 size={12} /> Space verified
                   </span>

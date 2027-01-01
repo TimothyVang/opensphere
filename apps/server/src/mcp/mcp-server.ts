@@ -493,6 +493,13 @@ export const MCP_TOOLS: McpToolDef[] = withParamDocs([
         cpu_cores: { type: "integer", minimum: 1, maximum: 4096 },
         memory_mb: { type: "integer", minimum: 1, maximum: 16777216 },
         hypervisor_version: { type: "string" },
+        tls_fingerprint: {
+          type: "string",
+          minLength: 64,
+          maxLength: 95,
+          pattern: "^[0-9A-Fa-f:]+$",
+          description: "SHA-256 certificate fingerprint (AA:BB:...) of an ESXi host or vCenter whose certificate is self-signed. Only for driver esxi-bridge. Omit when the certificate is trusted by this computer.",
+        },
         dry_run: DRY_RUN,
       },
       additionalProperties: false,
@@ -1757,6 +1764,7 @@ export class OpenSphereMcpHandler {
             cpu_cores: args.cpu_cores !== undefined ? Number(args.cpu_cores) : undefined,
             memory_mb: args.memory_mb !== undefined ? Number(args.memory_mb) : undefined,
             hypervisor_version: args.hypervisor_version ? String(args.hypervisor_version) : undefined,
+            tls_fingerprint: args.tls_fingerprint ? String(args.tls_fingerprint) : undefined,
           },
           actor,
         );

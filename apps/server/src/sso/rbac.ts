@@ -517,7 +517,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_manage_rbac",
     title: "Manage object-scoped RBAC and multi-tenancy",
-    description: "Create/list tenants, custom RBAC roles, hierarchical object-scoped bindings (global/tenant/cluster/folder/host/vm), and persisted IdP/vCenter role mappings.",
+    description: "Control who may do what, picked by action: list or create tenants, list, create or delete custom roles, give a user, group or token a role on one scope (everything, a tenant, cluster, folder, host or VM), map identity-provider groups to roles, or check a tenant's quota. A binding takes effect at once. Supports dry_run=true.",
     minRole: "Administrator",
     mutating: true,
     tags: ["rbac", "security", "multi-tenancy"],

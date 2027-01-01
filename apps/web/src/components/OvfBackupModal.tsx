@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileArchive, FileCode2, Play, Upload, X } from "lucide-react";
+import { freeSpaceText } from "../format";
 
 export interface OvfBackupModalProps {
   open: boolean;
@@ -384,7 +385,7 @@ export function OvfBackupModal({
               <option value="">Automatic (most free capacity)</option>
               {hostDatastores.map((ds) => (
                 <option key={String(ds.id)} value={String(ds.id)}>
-                  {String(ds.name)} ({Number(ds.free_gb ?? 0)} GiB free)
+                  {String(ds.name)} ({freeSpaceText(ds)})
                 </option>
               ))}
             </select>

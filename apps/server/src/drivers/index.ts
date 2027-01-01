@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { recordDriverOpMetric } from "../observability/metrics.js";
+import { createPinnedFetch, type PinLookup } from "./vcenter/pinned-fetch.js";
 import { VcenterTransport } from "./vcenter/transport.js";
 import { listVcenterRelocateTargets, relocateVcenterVm, type VcenterRelocateTargets } from "./vcenter/relocate.js";
 import {
@@ -54,6 +55,19 @@ export interface HostProbeResult {
   latency_ms: number;
   live_executed: boolean;
   detail: string;
+}
+
+/** What a hypervisor says about its own machine. A driver leaves out what it cannot read. */
+export interface HostHardware {
+  cpu_model?: string;
+  cpu_cores?: number;
+  cpu_mhz?: number;
+  cpu_usage_pct?: number;
+  memory_mb?: number;
+  memory_used_mb?: number;
+  vendor?: string;
+  model?: string;
+  hypervisor_version?: string;
 }
 
 export interface CommandResult {
@@ -266,6 +280,8 @@ export interface HypervisorAdapter {
   vmQuickStats?(host: HypervisorHost): Promise<VmQuickStats[]>;
   probe(host: HypervisorHost): Promise<HostProbeResult>;
   listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]>;
+  /** Optional: the host's real CPU and memory, or null when live drivers are off. */
+  readHardware?(host: HypervisorHost): Promise<HostHardware | null>;
   /** Optional: one VM's power read from the VM itself, for drivers whose `listHostVms` lags behind it. */
   livePower?(host: HypervisorHost, vm: HypervisorVmSpec): Promise<RemoteVmSummary["power_state"]>;
   /** HA ownership records on this host (`GET /host/v1/ha`), when its HA agent is enabled. */
@@ -686,6 +702,12 @@ export class SimulatorAdapter implements HypervisorAdapter {
 // ============================================================================
 // 2. KvmLibvirtAdapter (real virsh + qemu-img, strict arg arrays, zero shell)
 // ============================================================================
+const numberOf = (value: unknown): number | undefined => {
+  const n = typeof value === "string" && value.trim() ? Number(value) : value;
+  return typeof n === "number" && Number.isFinite(n) ? n : undefined;
+};
+const textOf = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+
 export class KvmLibvirtAdapter implements HypervisorAdapter {
   readonly kind: DriverKind = "kvm-ssh";
   private readonly runner: CommandRunner;
@@ -802,6 +824,26 @@ export class KvmLibvirtAdapter implements HypervisorAdapter {
         detail: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  async readHardware(host: HypervisorHost): Promise<HostHardware | null> {
+    if (!this.canExecuteLive()) return null;
+    const uri = buildLibvirtUri(host);
+    const info = await this.runner("virsh", ["-c", uri, "nodeinfo"]);
+    recordDriverOpMetric(this.kind, "readHardware", info.code === 0 ? "success" : "error");
+    if (info.code !== 0) throw new Error(`virsh nodeinfo failed (code ${info.code}): ${info.stderr.trim()}`);
+    const field = (text: string, label: string) => numberOf(new RegExp(`^${label}\\s*:\\s*(\\d+)`, "m").exec(text)?.[1]);
+    const memoryKb = field(info.stdout, "Memory size");
+    const stats = await this.runner("virsh", ["-c", uri, "nodememstats"]);
+    const freeKb = stats.code === 0 ? field(stats.stdout, "free") : undefined;
+    const reclaimableKb = (field(stats.stdout, "buffers") ?? 0) + (field(stats.stdout, "cached") ?? 0);
+    return {
+      cpu_cores: field(info.stdout, "CPU\\(s\\)"),
+      cpu_mhz: field(info.stdout, "CPU frequency"),
+      memory_mb: memoryKb === undefined ? undefined : Math.round(memoryKb / 1024),
+      memory_used_mb:
+        memoryKb === undefined || freeKb === undefined ? undefined : Math.max(0, Math.round((memoryKb - freeKb - reclaimableKb) / 1024)),
+    };
   }
 
   async listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]> {
@@ -1123,6 +1165,40 @@ export class HyperVAdapter implements HypervisorAdapter {
     }
   }
 
+  async readHardware(host: HypervisorHost): Promise<HostHardware | null> {
+    if (!this.canExecuteLive()) return null;
+    // Get-VMHost answers wherever Get-VM does; the CIM queries need WinRM on a remote host, so they may be missing.
+    // Win32_Processor's own load figure only covers the parent partition; the hypervisor counter includes the VMs.
+    const res = await this.runner("powershell.exe", this.script(host, [
+      "$v=Get-VMHost @h",
+      "$q=@{ErrorAction='SilentlyContinue'}",
+      "$c=@(Get-CimInstance @h @q -ClassName Win32_Processor -Property Name,MaxClockSpeed,NumberOfCores)",
+      "$o=Get-CimInstance @h @q -ClassName Win32_OperatingSystem -Property Version,FreePhysicalMemory",
+      "$s=Get-CimInstance @h @q -ClassName Win32_ComputerSystem -Property Manufacturer,Model",
+      "$p=Get-CimInstance @h @q -ClassName Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor -Filter \"Name='_Total'\"",
+      "ConvertTo-Json -Compress -InputObject @{ Logical=$v.LogicalProcessorCount; Memory=$v.MemoryCapacity; Cpu=$c[0].Name; Mhz=$c[0].MaxClockSpeed; Cores=($c | Measure-Object NumberOfCores -Sum).Sum; FreeKb=$o.FreePhysicalMemory; Version=$o.Version; Vendor=$s.Manufacturer; Model=$s.Model; Usage=$p.PercentTotalRunTime }",
+    ]), { timeoutMs: 60_000 });
+    recordDriverOpMetric(this.kind, "readHardware", res.code === 0 ? "success" : "error");
+    if (res.code !== 0) throw new Error(`Hyper-V Get-VMHost failed (code ${res.code}): ${res.stderr.trim()}`);
+    const json = res.stdout.trim();
+    if (!json.startsWith("{")) return null;
+    const raw = JSON.parse(json) as Record<string, unknown>;
+    const memory = numberOf(raw.Memory);
+    const freeKb = numberOf(raw.FreeKb);
+    const version = textOf(raw.Version);
+    return {
+      cpu_model: textOf(raw.Cpu),
+      cpu_cores: numberOf(raw.Cores) ?? numberOf(raw.Logical),
+      cpu_mhz: numberOf(raw.Mhz),
+      cpu_usage_pct: numberOf(raw.Usage),
+      memory_mb: memory === undefined ? undefined : Math.round(memory / 1_048_576),
+      memory_used_mb: memory === undefined || freeKb === undefined ? undefined : Math.round(memory / 1_048_576 - freeKb / 1024),
+      vendor: textOf(raw.Vendor),
+      model: textOf(raw.Model),
+      hypervisor_version: version && `Microsoft Hyper-V (Windows ${version})`,
+    };
+  }
+
   async listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]> {
     if (!this.canExecuteLive()) {
       recordDriverOpMetric(this.kind, "listHostVms", "dry_run");
@@ -1134,7 +1210,12 @@ export class HyperVAdapter implements HypervisorAdapter {
       "$e=@()",
       "$vms=@(Get-VM @h -ErrorAction SilentlyContinue -ErrorVariable e)",
       "foreach ($x in $e) { if ($vms.Count -eq 0 -or $x.CategoryInfo.Category -ne 'ObjectNotFound') { throw $x } }",
-      "$rows=@($vms | ForEach-Object { @{ Id=[string]$_.Id; Name=$_.Name; State=[int]$_.State; ProcessorCount=$_.ProcessorCount; MemoryStartup=$_.MemoryStartup } })",
+      "$rows=@($vms | ForEach-Object {",
+      "  $nic=@($_.NetworkAdapters)[0]; $size=0",
+      "  foreach ($d in @($_.HardDrives)) { if ($d.Path) { $size+=[long](Get-VHD @h -Path $d.Path -ErrorAction SilentlyContinue).Size } }",
+      "  @{ Id=[string]$_.Id; Name=$_.Name; State=[int]$_.State; ProcessorCount=$_.ProcessorCount; MemoryStartup=$_.MemoryStartup;",
+      "    DiskBytes=$size; Mac=[string]$nic.MacAddress; Ips=@($nic.IPAddresses); Heartbeat=[string]$_.Heartbeat }",
+      "})",
       "ConvertTo-Json -Compress -InputObject $rows",
     ]), { timeoutMs: 60_000 });
     if (res.code !== 0) {
@@ -1152,9 +1233,15 @@ export class HyperVAdapter implements HypervisorAdapter {
         st === "running" || st === "2" ? "poweredOn"
           : ["paused", "saved", "6", "9"].includes(st) ? "suspended"
           : st === "off" || st === "3" ? "poweredOff" : "unknown";
+      const macDigits = String(item.Mac ?? "").toLowerCase();
+      const ips = Array.isArray(item.Ips) ? item.Ips.filter(Boolean).map(String) : [];
       return {
         external_id: String(item.Id ?? item.Name),
         name: String(item.Name),
+        disk_gb: item.DiskBytes ? Math.round(Number(item.DiskBytes) / 1024 ** 3) : undefined,
+        mac_address: /^(?!0{12})[0-9a-f]{12}$/.test(macDigits) ? macDigits.match(/../g)?.join(":") : undefined,
+        ip_address: ips.find((ip) => ip.includes(".")) ?? ips[0] ?? null,
+        tools_status: String(item.Heartbeat ?? "").startsWith("Ok") ? "toolsOk" : "toolsNotRunning",
         power_state,
         vcpus: item.ProcessorCount ? Number(item.ProcessorCount) : undefined,
         memory_mb: item.MemoryStartup ? Math.round(Number(item.MemoryStartup) / (1024 * 1024)) : undefined,
@@ -1356,20 +1443,32 @@ export class HyperVAdapter implements HypervisorAdapter {
 // ============================================================================
 // 4. EsxiBridgeAdapter (TLS-verified HTTPS vSphere REST + 1-click ESXi -> KVM)
 // ============================================================================
+/** Sends one vim25 SOAP body in a logged-in session; `collector` is that server's property collector. */
+type SoapCall = ((body: string) => Promise<string>) & { collector: string };
+
+/** Error text that means the host has no vCenter REST API: a standalone ESXi answers the sign-in with HTTP 400 or 404. */
+const NO_REST_API = /HTTP (404|405|501|503)|\/api\/session/i;
+
 export class EsxiBridgeAdapter implements HypervisorAdapter {
   readonly kind: DriverKind = "esxi-bridge";
   private readonly runner: CommandRunner;
   private readonly fetchFn: FetchLike;
   private readonly hasCustomRunner: boolean;
   private readonly hasCustomFetch: boolean;
+  private pinFor: PinLookup = () => null;
   readonly transport: VcenterTransport;
 
   constructor(runner?: CommandRunner, fetchFn?: FetchLike) {
     this.hasCustomRunner = typeof runner === "function";
     this.hasCustomFetch = typeof fetchFn === "function";
     this.runner = runner ?? defaultCommandRunner;
-    this.fetchFn = fetchFn ?? globalThis.fetch;
+    this.fetchFn = fetchFn ?? createPinnedFetch((endpoint) => this.pinFor(endpoint));
     this.transport = new VcenterTransport(this.fetchFn, this.hasCustomFetch);
+  }
+
+  /** Tells the adapter where enrolled hosts' pinned certificate fingerprints are stored. */
+  usePins(pinFor: PinLookup): void {
+    this.pinFor = pinFor;
   }
 
   private canExecuteLiveCommands(): boolean {
@@ -1546,7 +1645,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Standalone ESXi hosts expose /sdk (vim25 SOAP) with no /api/session REST API
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(msg)) {
+      if (NO_REST_API.test(msg)) {
         const soapProbe = await probeStandaloneEsxi(this.transport, host);
         if (soapProbe.reachable) {
           recordDriverOpMetric(this.kind, "probe", "success");
@@ -1581,7 +1680,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(msg)) {
+      if (NO_REST_API.test(msg)) {
         const soapVms = await listStandaloneEsxiVms(this.transport, host);
         recordDriverOpMetric(this.kind, "listHostVms", "success");
         return soapVms;
@@ -1802,7 +1901,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       };
     });
     } catch (err) {
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(err instanceof Error ? err.message : String(err))) {
+      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
         return createStandaloneEsxiVm(this.transport, host, vm);
       }
       throw err;
@@ -1825,7 +1924,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
         return { ok: false, detail: `vCenter power ${verb} ${ref} failed: ${err}` };
       });
     } catch (err) {
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(err instanceof Error ? err.message : String(err))) {
+      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
         return powerStandaloneEsxiVm(this.transport, host, vm, action);
       }
       throw err;
@@ -1857,7 +1956,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       };
     });
     } catch (err) {
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(err instanceof Error ? err.message : String(err))) {
+      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
         return cloneStandaloneEsxiVm(this.transport, host, sourceVm, targetVm);
       }
       throw err;
@@ -1921,11 +2020,11 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
   /** Run `fn` with a logged-in vim25 SOAP session (cookie auth) and always log out. */
   private async withSoap<T>(
     host: HypervisorHost,
-    fn: (call: (body: string) => Promise<string>, fileStatus: (path: string) => Promise<number>) => Promise<T>,
+    fn: (call: SoapCall, fileStatus: (path: string) => Promise<number>) => Promise<T>,
   ): Promise<T> {
     const url = `${this.baseUrl(host)}/sdk`;
     let cookie = "";
-    const call = async (body: string): Promise<string> => {
+    const send = async (body: string): Promise<string> => {
       const res = await this.fetchFn(url, {
         method: "POST",
         headers: { "Content-Type": "text/xml; charset=utf-8", SOAPAction: "urn:vim25/8.0.0.0", ...(cookie ? { Cookie: cookie } : {}) },
@@ -1941,8 +2040,11 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       }
       return text;
     };
-    const content = await call('<vim25:RetrieveServiceContent><vim25:_this type="ServiceInstance">ServiceInstance</vim25:_this></vim25:RetrieveServiceContent>');
+    const content = await send('<vim25:RetrieveServiceContent><vim25:_this type="ServiceInstance">ServiceInstance</vim25:_this></vim25:RetrieveServiceContent>');
     const sessionManager = /<sessionManager type="SessionManager">([^<]+)<\/sessionManager>/.exec(content)?.[1] ?? "SessionManager";
+    // vCenter and a standalone host name their property collector differently, so use the name this one reported.
+    const collector = /<propertyCollector[^>]*>([^<]+)<\/propertyCollector>/.exec(content)?.[1] ?? "propertyCollector";
+    const call: SoapCall = Object.assign(send, { collector });
     const user = host.credentials?.username ?? process.env.OPENSPHERE_ESXI_USER ?? "root";
     const pass = host.credentials?.password ?? process.env.OPENSPHERE_ESXI_PASSWORD ?? "";
     await call(
@@ -1960,7 +2062,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
     }
   }
 
-  /** Whether `[datastore] path/file` exists, checked through vCenter's datastore file service (any datacenter). */
+  /** Whether `[datastore] path/file` exists, checked through the host's datastore file service (any datacenter). */
   private async datastoreFileExists(host: HypervisorHost, dsPath: string): Promise<boolean> {
     const m = /^\[([^\]]+)\] (.+)$/.exec(dsPath);
     if (!m) return false;
@@ -1968,6 +2070,10 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
     const datacenters = await this.withSession(host, async (call) => {
       const r = await call("GET", "/api/vcenter/datacenter");
       return r.ok ? ((await r.json()) as Array<{ name: string }>).map((d) => d.name) : [];
+    }).catch((err: unknown) => {
+      // A standalone host has no REST API and one fixed datacenter.
+      if (err instanceof Error && NO_REST_API.test(err.message)) return ["ha-datacenter"];
+      throw err;
     });
     return this.withSoap(host, async (_call, fileStatus) => {
       for (const dc of datacenters) {
@@ -1979,11 +2085,11 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
   }
 
   /** Poll a vCenter task until it finishes; resolves with its error message, or null on success. */
-  private static async waitSoapTask(call: (body: string) => Promise<string>, taskId: string, timeoutMs = 600_000): Promise<string | null> {
+  private static async waitSoapTask(call: SoapCall, taskId: string, timeoutMs = 600_000): Promise<string | null> {
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       const xml = await call(
-        `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">propertyCollector</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>Task</vim25:type><vim25:pathSet>info.state</vim25:pathSet><vim25:pathSet>info.error</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="Task">${taskId}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
+        `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">${call.collector}</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>Task</vim25:type><vim25:pathSet>info.state</vim25:pathSet><vim25:pathSet>info.error</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="Task">${taskId}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
       );
       const state = /<name>info\.state<\/name><val[^>]*>(\w+)<\/val>/.exec(xml)?.[1];
       if (state === "success") return null;
@@ -2013,7 +2119,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
         try {
           const ref = assertSafeIdentifier(ds.datastore, "datastore id");
           const props = await call(
-            `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">propertyCollector</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>Datastore</vim25:type><vim25:pathSet>browser</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="Datastore">${ref}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
+            `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">${call.collector}</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>Datastore</vim25:type><vim25:pathSet>browser</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="Datastore">${ref}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
           );
           const browserRef = /<name>browser<\/name><val[^>]*>([^<]+)<\/val>/.exec(props)?.[1];
           if (!browserRef) throw new Error("no datastore browser");
@@ -2025,7 +2131,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
           const err = await EsxiBridgeAdapter.waitSoapTask(call, task, 300_000);
           if (err) throw new Error(err);
           const result = await call(
-            `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">propertyCollector</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>Task</vim25:type><vim25:pathSet>info.result</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="Task">${task}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
+            `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">${call.collector}</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>Task</vim25:type><vim25:pathSet>info.result</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="Task">${task}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
           );
           for (const block of result.split(/<HostDatastoreBrowserSearchResults[^>]*>/).slice(1)) {
             const folderPath = unxml(/<folderPath>([^<]*)<\/folderPath>/.exec(block)?.[1] ?? `[${ds.name}]`);
@@ -2054,9 +2160,9 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
   }
 
   /** Snapshot morefs of a VM by name (the whole tree, depth-first). */
-  private static async snapshotTree(call: (body: string) => Promise<string>, vmRef: string): Promise<Array<{ ref: string; name: string }>> {
+  private static async snapshotTree(call: SoapCall, vmRef: string): Promise<Array<{ ref: string; name: string }>> {
     const xml = await call(
-      `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">propertyCollector</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>VirtualMachine</vim25:type><vim25:pathSet>snapshot</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="VirtualMachine">${vmRef}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
+      `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">${call.collector}</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>VirtualMachine</vim25:type><vim25:pathSet>snapshot</vim25:pathSet></vim25:propSet><vim25:objectSet><vim25:obj type="VirtualMachine">${vmRef}</vim25:obj></vim25:objectSet></vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
     );
     const out: Array<{ ref: string; name: string }> = [];
     const re = /<snapshot type="VirtualMachineSnapshot">([^<]+)<\/snapshot>\s*<vm type="VirtualMachine">[^<]*<\/vm>\s*<name>([^<]*)<\/name>/g;
@@ -2189,15 +2295,21 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       return { ok: true, driver: this.kind, operation: "reconfigureVm", live_executed: true, dry_run: false, commands, detail: `vCenter reconfigured ${ref}: ${done.join(", ")}` };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(msg)) {
+      if (NO_REST_API.test(msg)) {
         const remaining: VmReconfigure = {
           ...(done.includes("rename") ? {} : change.name !== undefined ? { name: change.name } : {}),
           ...(done.includes("notes") ? {} : change.notes !== undefined ? { notes: change.notes } : {}),
           ...(change.vcpus !== undefined ? { vcpus: change.vcpus } : {}),
           ...(change.memory_mb !== undefined ? { memory_mb: change.memory_mb } : {}),
           ...(change.add_disk_gb !== undefined ? { add_disk_gb: change.add_disk_gb } : {}),
+          ...(change.cdrom_iso !== undefined ? { cdrom_iso: change.cdrom_iso } : {}),
         };
-        return reconfigureStandaloneEsxiVm(this.transport, host, vm, remaining);
+        if (done.length > 0 && Object.keys(remaining).length === 0) {
+          recordDriverOpMetric(this.kind, "reconfigureVm", "success");
+          return { ok: true, driver: this.kind, operation: "reconfigureVm", live_executed: true, dry_run: false, commands, detail: `Standalone ESXi reconfigured ${ref}: ${done.join(", ")}` };
+        }
+        const rest = await reconfigureStandaloneEsxiVm(this.transport, host, vm, remaining);
+        return done.length > 0 ? { ...rest, detail: `${rest.detail} (already applied: ${done.join(", ")})` } : rest;
       }
       recordDriverOpMetric(this.kind, "reconfigureVm", "error");
       return {
@@ -2233,7 +2345,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(msg)) {
+      if (NO_REST_API.test(msg)) {
         return guestPowerStandaloneEsxiVm(this.transport, host, vm, action);
       }
       recordDriverOpMetric(this.kind, `guestPower.${action}`, "error");
@@ -2247,17 +2359,24 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
    */
   async vmQuickStats(host: HypervisorHost): Promise<VmQuickStats[]> {
     if (!this.canExecuteLiveHttp()) return [];
-    const ids = await this.withSession(host, async (call) => {
-      const res = await call("GET", "/api/vcenter/vm");
-      if (!res.ok) return [] as string[];
-      return ((await res.json()) as Array<{ vm: string }>).map((v) => v.vm).filter((v) => SAFE_ID_RE.test(v));
-    });
+    let ids: string[];
+    try {
+      ids = await this.withSession(host, async (call) => {
+        const res = await call("GET", "/api/vcenter/vm");
+        if (!res.ok) return [];
+        return ((await res.json()) as Array<{ vm: string }>).map((v) => v.vm);
+      });
+    } catch (err) {
+      if (!(err instanceof Error) || !NO_REST_API.test(err.message)) throw err;
+      ids = (await listStandaloneEsxiVms(this.transport, host)).map((vm) => vm.external_id);
+    }
+    ids = ids.filter((id) => SAFE_ID_RE.test(id));
     if (ids.length === 0) return [];
     return this.withSoap(host, async (call) => {
       const objs = ids.map((id) => `<vim25:objectSet><vim25:obj type="VirtualMachine">${id}</vim25:obj></vim25:objectSet>`).join("");
       const paths = ["summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage", "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB"];
       const xml = await call(
-        `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">propertyCollector</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>VirtualMachine</vim25:type>${paths.map((p) => `<vim25:pathSet>${p}</vim25:pathSet>`).join("")}</vim25:propSet>${objs}</vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
+        `<vim25:RetrievePropertiesEx><vim25:_this type="PropertyCollector">${call.collector}</vim25:_this><vim25:specSet><vim25:propSet><vim25:type>VirtualMachine</vim25:type>${paths.map((p) => `<vim25:pathSet>${p}</vim25:pathSet>`).join("")}</vim25:propSet>${objs}</vim25:specSet><vim25:options/></vim25:RetrievePropertiesEx>`,
       );
       const out: VmQuickStats[] = [];
       for (const chunk of xml.split("<objects>").slice(1)) {
@@ -2303,7 +2422,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
         return { ok: r.ok, detail: r.ok ? `vCenter deleted ${ref}` : `vCenter delete ${ref} failed: ${await EsxiBridgeAdapter.errorText(r)}` };
       });
     } catch (err) {
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(err instanceof Error ? err.message : String(err))) {
+      if (NO_REST_API.test(err instanceof Error ? err.message : String(err))) {
         return deleteStandaloneEsxiVm(this.transport, host, vm);
       }
       throw err;
@@ -2342,7 +2461,7 @@ export class EsxiBridgeAdapter implements HypervisorAdapter {
       });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (/HTTP (404|405|501|503)|\/api\/session/i.test(msg)) {
+      if (NO_REST_API.test(msg)) {
         const soapConsole = await acquireStandaloneWebMksTicket(this.transport, host, vm);
         recordDriverOpMetric(this.kind, "getConsoleEndpoint", "success");
         return soapConsole;
@@ -2541,6 +2660,19 @@ export class OpenSphereHostdAdapter implements HypervisorAdapter {
         detail: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  async readHardware(host: HypervisorHost): Promise<HostHardware | null> {
+    if (!this.canExecuteLive()) return null;
+    const health = await this.callHostd(host, "GET", "/host/v1/health");
+    const memory = numberOf(health.memory_mb);
+    const free = numberOf(health.free_memory_mb);
+    return {
+      cpu_model: textOf(health.cpu_model),
+      cpu_cores: numberOf(health.cpu_cores),
+      memory_mb: memory,
+      memory_used_mb: memory === undefined || free === undefined ? undefined : Math.max(0, memory - free),
+    };
   }
 
   async listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]> {

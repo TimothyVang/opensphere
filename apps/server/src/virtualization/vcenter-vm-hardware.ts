@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   addVmController,
@@ -25,6 +24,7 @@ import type {
   VmToolsOptions,
 } from "../drivers/vcenter/types.js";
 import type { ParityRestHandler, ParityServerContext } from "./parity-context.js";
+import { randomVmMac } from "./mac.js";
 
 interface NetworkLookupRow {
   id: string;
@@ -121,11 +121,6 @@ function resolveNetworkBinding(
     localId: row?.id ?? null,
     name: row?.name ?? rawRef,
   };
-}
-
-function generateSimMac(): string {
-  const bytes = crypto.randomBytes(3);
-  return `00:50:56:${bytes[0]!.toString(16).padStart(2, "0")}:${bytes[1]!.toString(16).padStart(2, "0")}:${bytes[2]!.toString(16).padStart(2, "0")}`;
 }
 
 function ensureSimulatorState(db: DatabaseSync, vm: Record<string, unknown>): SimulatorHardwareState {
@@ -273,7 +268,7 @@ export async function addVmNicService(
   if (host.driver === "simulator") {
     const state = ensureSimulatorState(ctx.db, vm);
     const nicId = String(state.nextKey++);
-    const mac = input.mac_address ?? generateSimMac();
+    const mac = input.mac_address ?? randomVmMac();
     const startConnected = input.start_connected ?? true;
     const nic: VmNicDetail = {
       nic_id: nicId,

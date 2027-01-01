@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { DriverKind, HostHardware } from "../drivers/index.js";
 import { assertVcenterSafeId } from "../drivers/vcenter/transport.js";
 import {
   acknowledgeTriggeredAlarm,
@@ -233,18 +234,37 @@ function ensureFleetTelemetryHook(ctx: ParityServerContext): void {
   });
 }
 
+const HARDWARE_COLUMNS = [
+  "cpu_model", "cpu_cores", "cpu_mhz", "cpu_usage_pct", "memory_mb", "memory_used_mb", "vendor", "model", "hypervisor_version",
+] as const satisfies ReadonlyArray<keyof HostHardware>;
+
+/** Saves what the driver could read and keeps the rest of the row. */
+function saveHostHardware(db: DatabaseSync, hostId: string, hardware: HostHardware): boolean {
+  const known = HARDWARE_COLUMNS.flatMap((column) => {
+    const value = hardware[column];
+    return value === undefined ? [] : [{ column, value }];
+  });
+  if (!known.length) return false;
+  db.prepare(`UPDATE hosts SET ${known.map((k) => `${k.column} = ?`).join(", ")} WHERE id = ?`).run(...known.map((k) => k.value), hostId);
+  return true;
+}
+
 export async function syncHostHardwareStats(
   ctx: ParityServerContext,
   hostId: string,
 ): Promise<HostHardwareSyncResult> {
   ensureFleetTelemetryHook(ctx);
   const host = ctx.getHost(hostId);
-  const currentRow = ctx.db.prepare("SELECT * FROM hosts WHERE id = ?").get(hostId) as Record<string, unknown> | undefined;
+  const readRow = () => ctx.db.prepare("SELECT * FROM hosts WHERE id = ?").get(hostId) as Record<string, unknown> | undefined;
+  let currentRow = readRow();
   if (!currentRow) {
     throw new Error(`Host ${hostId} not found`);
   }
 
   if (host.driver !== "esxi-bridge") {
+    const hardware = await ctx.drivers.get(host.driver).readHardware?.(host);
+    const updated = hardware ? saveHostHardware(ctx.db, hostId, hardware) : false;
+    if (updated) currentRow = readRow() ?? currentRow;
     const memMb = Number(currentRow.memory_mb || 0);
     const memUsedMb = Number(currentRow.memory_used_mb || 0);
     recordTelemetrySample(ctx.db, "host", hostId, {
@@ -254,7 +274,7 @@ export async function syncHostHardwareStats(
     });
     return {
       host_id: hostId,
-      updated: false,
+      updated,
       host: currentRow,
       esxi_hosts: [],
     };
@@ -710,6 +730,7 @@ function buildRingBufferResult(
   entityId: string,
   entityExternalId: string,
   rangeMinutes: number,
+  driver: DriverKind,
 ): EntityPerfResult {
   const ringMap = getDbRingMap(ctx.db);
   const key = `${entityType}:${entityId}`;
@@ -794,7 +815,13 @@ function buildRingBufferResult(
     entity_external_id: entityExternalId,
     interval_sec: 20,
     source: "live_ring_buffer",
-    series,
+    series: driver === "simulator" ? series : series.filter(({ group, values }) => {
+      const measured = group === "cpu" || group === "mem"
+        ? entityType === "host" || ctx.drivers.get(driver).vmQuickStats !== undefined
+        : false;
+      // The sample rows store 0 for what a driver never measures; only an outside feed fills those in.
+      return measured || values.some((value) => value !== 0);
+    }),
   };
 }
 
@@ -826,7 +853,7 @@ export async function queryMonitoringPerformance(
         }
       }
     }
-    return buildRingBufferResult(ctx, "vm", String(vm.id), extId, clampedRange);
+    return buildRingBufferResult(ctx, "vm", String(vm.id), extId, clampedRange, host.driver);
   }
 
   const host = ctx.getHost(entityId);
@@ -863,7 +890,7 @@ export async function queryMonitoringPerformance(
     }
   }
 
-  return buildRingBufferResult(ctx, "host", host.id, hostExtId || host.id, clampedRange);
+  return buildRingBufferResult(ctx, "host", host.id, hostExtId || host.id, clampedRange, host.driver);
 }
 
 function sendCaughtProblem(http: ParityHttpHelpers, title: string, err: unknown): void {

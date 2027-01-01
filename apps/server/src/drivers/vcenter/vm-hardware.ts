@@ -1,6 +1,8 @@
 import {
   VcenterTransport,
   assertVcenterSafeId,
+  xmlAllBlocks,
+  xmlAttr,
   xmlEscape,
   xmlTag,
   xmlUnescape,
@@ -421,6 +423,137 @@ function replaceOrAppendXmlTag(xml: string, tag: string, newValue: string): stri
   return `${xml}<vim25:${tag}>${xmlEscape(newValue)}</vim25:${tag}>`;
 }
 
+const SOAP_NIC_TYPES: Record<string, string> = {
+  VirtualE1000: "E1000",
+  VirtualE1000e: "E1000E",
+  VirtualVmxnet2: "VMXNET2",
+  VirtualVmxnet3: "VMXNET3",
+  VirtualPCNet32: "PCNET32",
+};
+
+const SOAP_CONTROLLER_TYPES: Record<string, { category: "scsi" | "sata" | "nvme"; type: string }> = {
+  ParaVirtualSCSIController: { category: "scsi", type: "PVSCSI" },
+  VirtualLsiLogicController: { category: "scsi", type: "LSILOGIC" },
+  VirtualLsiLogicSASController: { category: "scsi", type: "LSILOGICSAS" },
+  VirtualBusLogicController: { category: "scsi", type: "BUSLOGIC" },
+  VirtualAHCIController: { category: "sata", type: "AHCI" },
+  VirtualNVMEController: { category: "nvme", type: "NVME" },
+};
+
+const SOAP_BUS_SHARING: Record<string, string> = {
+  noSharing: "NONE",
+  virtualSharing: "VIRTUAL",
+  physicalSharing: "PHYSICAL",
+};
+
+const SOAP_BOOT_DEVICES: Record<string, string> = {
+  VirtualMachineBootOptionsBootableDiskDevice: "DISK",
+  VirtualMachineBootOptionsBootableCdromDevice: "CDROM",
+  VirtualMachineBootOptionsBootableEthernetDevice: "ETHERNET",
+  VirtualMachineBootOptionsBootableFloppyDevice: "FLOPPY",
+};
+
+/** The same hardware view as the vCenter REST reads, from the vim25 properties a standalone ESXi offers. */
+async function readHardwareFromSoap(transport: VcenterTransport, host: HypervisorHost, ref: string) {
+  return transport.withSoap(host, async (soap) => {
+    const vm = (
+      await soap.retrieveProps("VirtualMachine", [ref], ["config.hardware.device", "config.firmware", "config.bootOptions"])
+    )[0];
+    if (!vm) throw new Error(`VM ${ref} not found on host ${host.name}`);
+
+    const nics: VmNicDetail[] = [];
+    const controllers: VmControllerDetail[] = [];
+    const disks: VmDiskDetail[] = [];
+    const buses = new Map<string, { type: string; bus: number }>();
+    const devices = xmlAllBlocks(vm.props.get("config.hardware.device") ?? "", "VirtualDevice").map((xml) => ({
+      xml,
+      type: soapType(xml, "VirtualDevice"),
+      key: readXmlText(xml, "key"),
+      label: readXmlText(xmlTag(xml, "deviceInfo") ?? "", "label"),
+    }));
+
+    for (const { xml, type, key, label } of devices) {
+      const bus = Number(readXmlText(xml, "busNumber"));
+      const controller = SOAP_CONTROLLER_TYPES[type];
+      if (type === "VirtualIDEController") buses.set(key, { type: "IDE", bus });
+      if (!controller) continue;
+      buses.set(key, { type: controller.category.toUpperCase(), bus });
+      const sharing = SOAP_BUS_SHARING[readXmlText(xml, "sharedBus")];
+      controllers.push({
+        controller_id: key,
+        category: controller.category,
+        label,
+        type: controller.type,
+        bus_number: bus,
+        ...(sharing ? { sharing } : {}),
+      });
+    }
+
+    for (const { xml, type, key, label } of devices) {
+      const backing = xmlTag(xml, "backing") ?? "";
+      const nicType = SOAP_NIC_TYPES[type];
+      if (nicType) {
+        const connection = xmlTag(xml, "connectable") ?? "";
+        const networkName = readXmlText(backing, "deviceName");
+        nics.push({
+          nic_id: key,
+          label,
+          type: nicType,
+          mac_type: readXmlText(xml, "addressType").toUpperCase(),
+          mac_address: readXmlText(xml, "macAddress"),
+          network_id: readXmlText(backing, "network") || networkName,
+          network_name: networkName,
+          start_connected: parseXmlBool(xmlTag(connection, "startConnected"), false),
+          connected: parseXmlBool(xmlTag(connection, "connected"), false),
+          upt_compatibility_enabled: parseXmlBool(xmlTag(xml, "uptCompatibilityEnabled"), false),
+        });
+      } else if (type === "VirtualDisk") {
+        const capacityBytes =
+          Number(readXmlText(xml, "capacityInBytes")) || Number(readXmlText(xml, "capacityInKB")) * 1024;
+        const controller = buses.get(readXmlText(xml, "controllerKey"));
+        disks.push({
+          disk_id: key,
+          label,
+          capacity_bytes: capacityBytes,
+          capacity_gb: Math.round((capacityBytes / 1024 ** 3) * 100) / 100,
+          vmdk_file: readXmlText(backing, "fileName") || null,
+          controller_type: controller?.type ?? null,
+          bus: controller?.bus ?? null,
+          unit: controller ? Number(readXmlText(xml, "unitNumber")) : null,
+        });
+      }
+    }
+
+    const bootXml = vm.props.get("config.bootOptions") ?? "";
+    const firmware: "bios" | "efi" = vm.text("config.firmware")?.trim() === "efi" ? "efi" : "bios";
+    return {
+      nics,
+      controllers,
+      disks,
+      bootBase: {
+        firmware,
+        efi_legacy_boot: false,
+        delay_ms: Number(readXmlText(bootXml, "bootDelay")),
+        retry: parseXmlBool(xmlTag(bootXml, "bootRetryEnabled"), false),
+        retry_delay_ms: Number(readXmlText(bootXml, "bootRetryDelay") || 10_000),
+        enter_setup_mode: parseXmlBool(xmlTag(bootXml, "enterBIOSSetup"), false),
+        boot_order: xmlAllBlocks(bootXml, "bootOrder").flatMap(
+          (block) => SOAP_BOOT_DEVICES[soapType(block, "bootOrder")] ?? [],
+        ),
+      },
+    };
+  });
+}
+
+/** The xsi:type of a block, without its namespace prefix. */
+function soapType(xml: string, tag: string): string {
+  return (xmlAttr(xml, tag, "xsi:type") ?? "").split(":").pop() ?? "";
+}
+
+function readXmlText(xml: string, tag: string): string {
+  return xmlUnescape(xmlTag(xml, tag) ?? "").trim();
+}
+
 export async function getVmHardwareAndOptions(
   transport: VcenterTransport,
   host: HypervisorHost,
@@ -495,7 +628,7 @@ export async function getVmHardwareAndOptions(
     };
   }
 
-  const restHardware = await transport.withRest(host, async (call) => {
+  const restHardware = await transport.withRestOr(host, async (call) => {
     let vmSummary: JsonObject = {};
     const summaryRes = await call("GET", `/api/vcenter/vm/${ref}`);
     if (summaryRes.ok) {
@@ -591,7 +724,7 @@ export async function getVmHardwareAndOptions(
         boot_order: bootOrder,
       },
     };
-  });
+  }, () => readHardwareFromSoap(transport, host, ref));
 
   const soapInfo = await transport.withSoap(host, async (soap) => {
     const props = await soap.retrieveProps("VirtualMachine", [ref], [

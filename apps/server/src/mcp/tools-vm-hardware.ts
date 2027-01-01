@@ -173,7 +173,7 @@ const VM_HARDWARE_TOOLS: McpToolDef[] = [
     name: "opensphere_configure_vm_options",
     title: "Configure VM boot and VMware Tools options",
     description:
-      "Configure BIOS/EFI firmware, EFI Secure Boot, boot delay, force BIOS/EFI setup, boot device order, and VMware Tools upgrade/time-sync policies.",
+      "Change how a VM starts: BIOS or EFI firmware, Secure Boot, boot delay, boot device order, or entering firmware setup on the next start. Also sets the VMware Tools upgrade and time-sync policy. Only the fields you pass change. Switching firmware can leave an installed guest unable to boot. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     openWorld: true,

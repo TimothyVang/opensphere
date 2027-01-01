@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { streamAguiRun } from "./aguiStream";
 import { GenBlockView, type GenBlock } from "./GenUi";
 import { Markdown } from "./Markdown";
+import { modShortcut } from "../../format";
 import { friendlyToolState, UI_TOOL_NAMES, UI_TOOLS } from "./uiTools";
 
 type Row = Record<string, unknown>;
@@ -454,7 +455,7 @@ export function AssistantDrawer(props: {
       <button className="os-assist-fab" onClick={() => setOpen(true)} title="Open Assistant (Ctrl+J)">
         <Bot size={15} />
         <span>Assistant</span>
-        <span className="kbd-hint">⌘J</span>
+        <span className="kbd-hint">{modShortcut("J")}</span>
       </button>
     );
   }
@@ -470,7 +471,7 @@ export function AssistantDrawer(props: {
         <div className="row" style={{ gap: 6 }}>
           <button type="button" className="btn" onClick={() => setShowHistory((v) => !v)} data-tooltip="Past threads" data-tooltip-tier="fast" aria-label="Past chats"><History size={14} /></button>
           <button type="button" className="btn" onClick={newChat} data-tooltip="New thread" data-tooltip-tier="fast" aria-label="New chat"><Plus size={14} /></button>
-          <button type="button" className="btn" onClick={() => setOpen(false)} data-tooltip="Close assistant" data-shortcut="⌘J" data-tooltip-tier="fast" aria-label="Close assistant"><X size={14} /></button>
+          <button type="button" className="btn" onClick={() => setOpen(false)} data-tooltip="Close assistant" data-shortcut={modShortcut("J")} data-tooltip-tier="fast" aria-label="Close assistant"><X size={14} /></button>
         </div>
       </header>
 

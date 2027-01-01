@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { listHostResources } from "./standalone-esxi.js";
 import {
   VcenterTransport,
   assertVcenterSafeId,
@@ -259,10 +260,15 @@ export async function listRemoteDatastores(
     return [];
   }
 
-  const restItems = await transport.withRest(host, async (call) => {
-    const raw = await transport.restJson<unknown>(call, "GET", "/api/vcenter/datastore");
-    return unwrapRestArray<RestDatastoreSummary>(raw);
-  });
+  const restItems = await transport.withRestOr<RestDatastoreSummary[]>(
+    host,
+    async (call) => unwrapRestArray(await transport.restJson<unknown>(call, "GET", "/api/vcenter/datastore")),
+    async () =>
+      (await transport.withSoap(host, (soap) => listHostResources(soap, "datastore"))).map(({ ref, name }) => ({
+        datastore: ref,
+        name,
+      })),
+  );
 
   if (restItems.length === 0) {
     return [];
@@ -353,10 +359,16 @@ export async function listRemoteNetworks(
     return [];
   }
 
-  const restItems = await transport.withRest(host, async (call) => {
-    const raw = await transport.restJson<unknown>(call, "GET", "/api/vcenter/network");
-    return unwrapRestArray<RestNetworkSummary>(raw);
-  });
+  let standalone = false;
+  const restItems = await transport.withRestOr<RestNetworkSummary[]>(
+    host,
+    async (call) => unwrapRestArray(await transport.restJson<unknown>(call, "GET", "/api/vcenter/network")),
+    async () => {
+      standalone = true;
+      const networks = await transport.withSoap(host, (soap) => listHostResources(soap, "network"));
+      return networks.map(({ ref, name }) => ({ network: ref, name, type: "STANDARD_PORTGROUP" }));
+    },
+  );
 
   if (restItems.length === 0) {
     return [];
@@ -369,7 +381,8 @@ export async function listRemoteNetworks(
     const extId = typeof item.network === "string" ? item.network.trim() : "";
     if (!extId) continue;
     try {
-      const safeRef = assertVcenterSafeId(extId, "Network ref");
+      // ESXi builds its network refs from the port group name ("HaNetwork-VM Network"), spaces included.
+      const safeRef = standalone ? extId : assertVcenterSafeId(extId, "Network ref");
       const netType = normalizeNetworkType(item.type, safeRef);
       if (netType === "DISTRIBUTED_PORTGROUP") {
         dvpgRefs.push(safeRef);
@@ -539,6 +552,32 @@ export async function listRemoteNetworks(
   return results;
 }
 
+/** Where each VM of a standalone ESXi keeps its files, and the first network it is attached to. */
+async function standalonePlacementBindings(
+  transport: VcenterTransport,
+  host: HypervisorHost,
+  vmIds: string[],
+): Promise<VmPlacementBinding[]> {
+  return transport.withSoap(host, async (soap) => {
+    const datastores = await listHostResources(soap, "datastore");
+    const networks = await listHostResources(soap, "network");
+    const vms = await soap.retrieveProps("VirtualMachine", vmIds, ["config.files.vmPathName", "network"]);
+    const byRef = new Map(vms.map((vm) => [vm.ref, vm]));
+    return vmIds.map((vmId) => {
+      const vm = byRef.get(vmId);
+      const datastoreName = /^\[([^\]]+)\]/.exec(vm?.text("config.files.vmPathName")?.trim() ?? "")?.[1]?.trim() ?? null;
+      const networkRef = extractRefText(vm?.props.get("network"));
+      return {
+        vm_external_id: vmId,
+        datastore_external_id: datastores.find((store) => store.name === datastoreName)?.ref ?? null,
+        datastore_name: datastoreName,
+        network_external_id: networkRef,
+        network_name: networks.find((network) => network.ref === networkRef)?.name ?? null,
+      };
+    });
+  });
+}
+
 export async function listVmPlacementBindings(
   transport: VcenterTransport,
   host: HypervisorHost,
@@ -558,7 +597,7 @@ export async function listVmPlacementBindings(
     return [];
   }
 
-  const restBindings = await transport.withRest(host, async (call) => {
+  const restBindings = await transport.withRestOr<VmPlacementBinding[]>(host, async (call) => {
     const byVm = new Map<string, VmPlacementBinding>();
 
     for (let i = 0; i < safeVmIds.length; i += 6) {
@@ -645,7 +684,7 @@ export async function listVmPlacementBindings(
           network_name: null,
         },
     );
-  });
+  }, () => standalonePlacementBindings(transport, host, safeVmIds));
 
   try {
     const soapProps = await transport.withSoap(host, (soap) =>
@@ -696,7 +735,7 @@ export async function browseDatastoreFolder(
     };
   }
 
-  const resolvedDs = await transport.withRest(host, async (call) => {
+  const resolvedDs = await transport.withRestOr(host, async (call) => {
     const raw = await transport.restJson<unknown>(call, "GET", "/api/vcenter/datastore");
     const stores = unwrapRestArray<RestDatastoreSummary>(raw);
     const match = stores.find(
@@ -711,6 +750,11 @@ export async function browseDatastoreFolder(
       ref: assertVcenterSafeId(match.datastore.trim(), "Datastore ref"),
       name: typeof match.name === "string" && match.name.trim() ? match.name.trim() : dsInput,
     };
+  }, async () => {
+    const stores = await transport.withSoap(host, (soap) => listHostResources(soap, "datastore"));
+    const match = stores.find((store) => store.name === dsInput || store.ref === dsInput);
+    if (!match) throw new Error(`Datastore "${dsInput}" not found on host ${host.name}`);
+    return match;
   });
 
   return transport.withSoap(host, async (soap) => {

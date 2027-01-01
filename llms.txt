@@ -6,8 +6,8 @@
 - Every call needs a bearer token and follows the token's role. Read-only tokens cannot call tools that change anything.
 - Tools that make changes accept `dry_run` and return a plan, except `opensphere_acquire_console_ticket`.
 - Mission Control plans for several VMs run only after an administrator approves them by entering their password again.
-- Claude Code connects directly. Claude Desktop connects through the `mcp-remote` bridge. ChatGPT connectors are not supported yet because OpenSphere has no browser-based OAuth sign-in page.
-- Real hosts are contacted only when `OPENSPHERE_ENABLE_LIVE_DRIVERS=1`. Tried on a real Proxmox VE 9.3 install and real KVM guests. vCenter has been tried only against a simulator, and ESXi and Hyper-V have not been tried on real hosts.
+- Claude Code connects directly. Claude Desktop connects through the `mcp-remote` bridge. ChatGPT connects through OpenSphere's browser-based OAuth sign-in page and needs the server on public HTTPS.
+- Real hosts are contacted only when `OPENSPHERE_ENABLE_LIVE_DRIVERS=1`. Tried on a real Proxmox VE 9.3 install and real KVM guests. Also tried on Hyper-V (Windows 11 Pro) and on a standalone ESXi 8.0.3 installed inside a VM. vCenter has been tried only against a simulator.
 
 ## Docs
 

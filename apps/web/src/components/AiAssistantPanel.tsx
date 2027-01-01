@@ -1,5 +1,6 @@
 import { Bot, KeyRound, LogIn, Unplug } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { modShortcut } from "../format";
 
 type Provider = {
   id: string;
@@ -193,7 +194,7 @@ export function AiAssistantPanel(props: { token: string; isAdmin: boolean }) {
       )}
 
       <div className="os-gen-muted" style={{ fontSize: 12.5 }}>
-        Open the docked <strong>Assistant</strong> inspector from any tab via the top bar or <kbd className="kbd-hint">⌘J</kbd>.
+        Open the docked <strong>Assistant</strong> inspector from the top bar on any tab. <kbd className="kbd-hint">{modShortcut("J")}</kbd>
       </div>
     </div>
   );

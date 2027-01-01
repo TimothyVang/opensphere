@@ -36,7 +36,7 @@ export function HostNetworkingPanel({ hostId, esxiHostRef, token, role, notify }
   const load = useCallback(async () => {
     if (!hostId) return;
     try { setData(await request("GET")); }
-    catch (error: unknown) { notify(error instanceof Error ? error.message : String(error)); }
+    catch (error: unknown) { notify(`Error: ${error instanceof Error ? error.message : String(error)}`); }
   }, [hostId, request, notify]);
 
   useEffect(() => { void load(); }, [load]);
@@ -47,7 +47,7 @@ export function HostNetworkingPanel({ hostId, esxiHostRef, token, role, notify }
       await request("POST", { action, ...body, ...(esxiHostRef ? { esxi_host_ref: esxiHostRef } : {}) });
       notify(`${action.replaceAll("_", " ")} completed`);
       await load();
-    } catch (error: unknown) { notify(error instanceof Error ? error.message : String(error)); }
+    } catch (error: unknown) { notify(`Error: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); }
   }
 

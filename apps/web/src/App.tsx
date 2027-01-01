@@ -57,6 +57,7 @@ import {
   saveThreeSeedTheme,
   type ThreeSeedTheme,
 } from "./components/WorkbenchPrimitives";
+import { freeSpaceText, modShortcut, vmDatastoreText, vmDiskText, vmUsageText } from "./format";
 import "./styles/assistant.css";
 
 const loadConsolePanel = () => import("./components/ConsolePanel");
@@ -258,7 +259,8 @@ export function App() {
   const [vmDetail, setVmDetail] = useState<Record<string, unknown> | null>(null);
   const [services, setServices] = useState<Array<Record<string, unknown>>>([]);
   const [tasks, setTasks] = useState<Array<Record<string, unknown>>>([]);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; failed: boolean } | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
   const [newVmName, setNewVmName] = useState("");
   const [newVmHostId, setNewVmHostId] = useState("");
   const [newVmDatastoreId, setNewVmDatastoreId] = useState("");
@@ -279,6 +281,7 @@ export function App() {
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [hostName, setHostName] = useState("");
   const [hostAddress, setHostAddress] = useState("");
+  const [hostFingerprint, setHostFingerprint] = useState("");
   const [hostDriver, setHostDriver] = useState<"simulator" | "hostd" | "kvm-ssh" | "hyperv" | "esxi-bridge" | "proxmox">("hostd");
   const [hostClusterId, setHostClusterId] = useState("cls-prod");
   const [hostCores, setHostCores] = useState("32");
@@ -540,8 +543,10 @@ export function App() {
   }, [token, refreshAll]);
 
   function notify(text: string) {
-    setToast(text);
-    setTimeout(() => setToast(null), 4000);
+    const failed = /^(Error|Failed)\b/.test(text);
+    setToast({ text, failed });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), failed ? 10_000 : 4000);
   }
 
   async function apiPost(path: string, body: Record<string, unknown> = {}, method = "POST") {
@@ -591,6 +596,7 @@ export function App() {
     setHostClusterId(String((inv?.clusters.find((c) => c.id === wanted) ?? inv?.clusters[0])?.id ?? ""));
     setHostName("");
     setHostAddress("");
+    setHostFingerprint("");
     setEnrollOpen(true);
   }
 
@@ -603,6 +609,7 @@ export function App() {
       driver: hostDriver,
       cpu_cores: Number(hostCores) || 32,
       memory_mb: (Number(hostMemGb) || 128) * 1024,
+      tls_fingerprint: hostDriver === "esxi-bridge" && hostFingerprint.trim() ? hostFingerprint.trim() : undefined,
     });
     if (res) {
       notify(`Enrolled ${res.name} (${res.driver})`);
@@ -643,6 +650,7 @@ export function App() {
   const selectedHostDriver = selectedHost?.driver;
   const canExportDisks = selectedHostDriver === undefined || selectedHostDriver === "simulator" || selectedHostDriver === "esxi-bridge";
   const provisionHostId = hostById.has(newVmHostId) ? newVmHostId : String(inv?.hosts[0]?.id ?? "");
+  const selectedVmDatastore = selectedVm ? vmDatastoreText(selectedVm, inv?.datastores ?? []) : null;
   const hostScopedDatastores = (inv?.datastores || []).filter((ds) => {
     const dsHost = ds.host_id ? String(ds.host_id) : "";
     return !dsHost || dsHost === provisionHostId;
@@ -819,51 +827,50 @@ export function App() {
             <button className={`nav-tab ${tab === "drs-sdn" ? "active" : ""}`} data-tooltip="OpenDRS, HA & OpenSDN DFW" data-shortcut="G D" onPointerEnter={() => preloadTabChunk("drs-sdn")} onFocus={() => preloadTabChunk("drs-sdn")} onClick={() => setTab("drs-sdn")}><Cpu size={14} aria-hidden="true" /> DRS / HA / SDN</button>
             <button className={`nav-tab ${tab === "host-services" ? "active" : ""}`} data-tooltip="ESXi & bare-metal hostd services" data-shortcut="G H" onPointerEnter={() => preloadTabChunk("host-services")} onFocus={() => preloadTabChunk("host-services")} onClick={() => setTab("host-services")}><HardDrive size={14} aria-hidden="true" /> Host Services</button>
             <button className={`nav-tab ${tab === "ai-mcp" ? "active" : ""}`} data-tooltip="AI providers, MCP & A2A" data-shortcut="G A" onPointerEnter={() => preloadTabChunk("ai-mcp")} onFocus={() => preloadTabChunk("ai-mcp")} onClick={() => setTab("ai-mcp")}><Bot size={14} aria-hidden="true" /> AI &amp; MCP</button>
-            <div className="action-menu-wrap">
-              <button
-                type="button"
-                className={`nav-tab ${tab === "content" || tab === "sso" || tab === "services" || tab === "workflows" ? "active" : ""}`}
-                aria-expanded={navMoreOpen}
-                onClick={() => setNavMoreOpen((v) => !v)}
-              >
-                {tab === "content" ? "Library" : tab === "sso" ? "SSO & PKI" : tab === "services" ? "vMon" : tab === "workflows" ? "Workflows" : "More"} <ChevronDown size={12} aria-hidden="true" />
-              </button>
-              {navMoreOpen && (
-                <div className="action-popover" role="menu" aria-label="More workspace sections" style={{ left: 0, right: "auto", transformOrigin: "top left" }} onMouseLeave={() => setNavMoreOpen(false)}>
-                  <button type="button" className="action-item" onPointerEnter={() => preloadTabChunk("content")} onClick={() => { setNavMoreOpen(false); setTab("content"); }}>
-                    <Layers size={13} aria-hidden="true" /> Library <span className="kbd-hint" style={{ marginLeft: "auto" }}>G L</span>
-                  </button>
-                  <button type="button" className="action-item" onPointerEnter={() => preloadTabChunk("sso")} onClick={() => { setNavMoreOpen(false); setTab("sso"); }}>
-                    <Shield size={13} aria-hidden="true" /> SSO &amp; PKI <span className="kbd-hint" style={{ marginLeft: "auto" }}>G K</span>
-                  </button>
-                  <button type="button" className="action-item" onClick={() => { setNavMoreOpen(false); setTab("services"); }}>
-                    <Activity size={13} aria-hidden="true" /> vMon Health <span className="kbd-hint" style={{ marginLeft: "auto" }}>G V</span>
-                  </button>
-                  <button type="button" className="action-item" onPointerEnter={() => preloadTabChunk("workflows")} onClick={() => { setNavMoreOpen(false); setTab("workflows"); }}>
-                    <ArrowRightLeft size={13} aria-hidden="true" /> Workflows <span className="kbd-hint" style={{ marginLeft: "auto" }}>G W</span>
-                  </button>
-                </div>
-              )}
-            </div>
           </nav>
+          <div className="action-menu-wrap nav-more">
+            <button
+              type="button"
+              className={`nav-tab ${tab === "content" || tab === "sso" || tab === "services" || tab === "workflows" ? "active" : ""}`}
+              aria-expanded={navMoreOpen}
+              onClick={() => setNavMoreOpen((v) => !v)}
+            >
+              {tab === "content" ? "Library" : tab === "sso" ? "SSO & PKI" : tab === "services" ? "vMon" : tab === "workflows" ? "Workflows" : "More"} <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {navMoreOpen && (
+              <div className="action-popover" role="menu" aria-label="More workspace sections" style={{ left: 0, right: "auto", transformOrigin: "top left" }} onMouseLeave={() => setNavMoreOpen(false)}>
+                <button type="button" className="action-item" onPointerEnter={() => preloadTabChunk("content")} onClick={() => { setNavMoreOpen(false); setTab("content"); }}>
+                  <Layers size={13} aria-hidden="true" /> Library <span className="kbd-hint" style={{ marginLeft: "auto" }}>G L</span>
+                </button>
+                <button type="button" className="action-item" onPointerEnter={() => preloadTabChunk("sso")} onClick={() => { setNavMoreOpen(false); setTab("sso"); }}>
+                  <Shield size={13} aria-hidden="true" /> SSO &amp; PKI <span className="kbd-hint" style={{ marginLeft: "auto" }}>G K</span>
+                </button>
+                <button type="button" className="action-item" onClick={() => { setNavMoreOpen(false); setTab("services"); }}>
+                  <Activity size={13} aria-hidden="true" /> vMon Health <span className="kbd-hint" style={{ marginLeft: "auto" }}>G V</span>
+                </button>
+                <button type="button" className="action-item" onPointerEnter={() => preloadTabChunk("workflows")} onClick={() => { setNavMoreOpen(false); setTab("workflows"); }}>
+                  <ArrowRightLeft size={13} aria-hidden="true" /> Workflows <span className="kbd-hint" style={{ marginLeft: "auto" }}>G W</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="row">
-          {toast && <span role="status" aria-live="polite" className={`badge ${toast.startsWith("Error") || toast.startsWith("Failed") ? "err" : "ok"}`}>{toast}</span>}
           <button
             type="button"
             className="btn"
             style={{ fontSize: 12 }}
             aria-label="Search infrastructure"
             data-tooltip="Command palette"
-            data-shortcut="⌘K"
+            data-shortcut={modShortcut("K")}
             onClick={(e) => {
               cmdReturnFocusRef.current = e.currentTarget;
               setCmdIndex(0);
               setCmdOpen(true);
             }}
           >
-            <Search size={12} aria-hidden="true" /> <span className="desktop-only">Search</span> <span className="kbd-hint desktop-only">⌘K</span>
+            <Search size={12} aria-hidden="true" /> <span className="desktop-only">Search</span> <span className="kbd-hint desktop-only">{modShortcut("K")}</span>
           </button>
           <button
             type="button"
@@ -871,9 +878,9 @@ export function App() {
             style={{ fontSize: 12 }}
             onClick={() => setAssistOpen((o) => !o)}
             data-tooltip="Toggle Assistant inspector"
-            data-shortcut="⌘J"
+            data-shortcut={modShortcut("J")}
           >
-            <Bot size={13} aria-hidden="true" /> Assistant <span className="kbd-hint" style={assistOpen ? { background: "transparent", borderColor: "currentColor", color: "inherit", opacity: 0.7 } : undefined}>⌘J</span>
+            <Bot size={13} aria-hidden="true" /> Assistant <span className="kbd-hint" style={assistOpen ? { background: "transparent", borderColor: "currentColor", color: "inherit", opacity: 0.7 } : undefined}>{modShortcut("J")}</span>
           </button>
           <span className="desktop-only" style={{ fontSize: 12, color: "var(--fg-muted)", padding: "0 4px" }}>{String(user.username)}</span>
           <div className="action-menu-wrap">
@@ -1000,6 +1007,13 @@ export function App() {
               <label htmlFor="app-management-address-libvirt-uri">{hostDriver === "kvm-ssh" ? "Management Address / Libvirt URI" : "Management Address"}</label>
               <input id="app-management-address-libvirt-uri" className="input mono" value={hostAddress} onChange={(e) => setHostAddress(e.target.value)} required />
             </div>
+            {hostDriver === "esxi-bridge" && (
+              <div className="field">
+                <label htmlFor="app-host-fingerprint">Certificate fingerprint (SHA-256, optional)</label>
+                <input id="app-host-fingerprint" className="input mono" value={hostFingerprint} onChange={(e) => setHostFingerprint(e.target.value)} placeholder="AA:BB:CC:…" aria-describedby="app-host-fingerprint-help" />
+                <small id="app-host-fingerprint-help" style={{ color: "var(--fg-muted)" }}>Needed when the host uses its factory self-signed certificate. Read it on the host: openssl x509 -in /etc/vmware/ssl/rui.crt -noout -fingerprint -sha256</small>
+              </div>
+            )}
             <div className="row">
               <div className="field" style={{ flex: 1 }}>
                 <label htmlFor="app-cpu-cores">CPU Cores</label>
@@ -1217,8 +1231,7 @@ export function App() {
               <div className="section-label" style={{ padding: 0 }}>Storage ({inv?.datastores.length ?? 0})</div>
             </div>
             {(inv?.datastores || []).map((d) => {
-              const freeGib = Number(d.free_gb ?? 0);
-              const freeText = freeGib >= 1024 ? `${(freeGib / 1024).toFixed(1)} TiB` : `${Math.round(freeGib)} GiB`;
+              const freeText = freeSpaceText(d);
               return (
                 <button
                   type="button"
@@ -1226,11 +1239,11 @@ export function App() {
                   className="tree-item"
                   style={{ fontSize: 12 }}
                   onClick={() => setTab("storage")}
-                  title={`${String(d.name)} — ${freeText} free (open Storage & Net)`}
+                  title={`${String(d.name)} — ${freeText} (open Storage & Net)`}
                 >
                   <Database size={13} style={{ color: "var(--fg-muted)", flexShrink: 0 }} />
                   <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{String(d.name)}</span>
-                  <span className="mono" style={{ fontSize: 11, color: "var(--fg-muted)" }}>{freeText} free</span>
+                  <span className="mono" style={{ fontSize: 11, color: "var(--fg-muted)" }}>{freeText}</span>
                 </button>
               );
             })}
@@ -1377,10 +1390,10 @@ export function App() {
                   <div className="kpi-val">{inv.summary.used_memory_gb}<span className="kpi-unit">/ {inv.summary.total_memory_gb} GiB</span></div>
                 </div>
                 <div className="kpi-cell">
-                  <div className="between" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
-                    <div>
+                  <div className="between" style={{ alignItems: "flex-end", flexWrap: "wrap", gap: 8, flex: 1 }}>
+                    <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", alignSelf: "stretch", gap: 4 }}>
                       <div className="kpi-label">Hypervisor hosts</div>
-                      <div className="kpi-val">{inv.summary.hosts}<span className="kpi-unit">nodes</span></div>
+                      <div className="kpi-val">{inv.summary.hosts}<span className="kpi-unit">{inv.summary.hosts === 1 ? "node" : "nodes"}</span></div>
                     </div>
                     <button className="btn" style={{ padding: "4px 8px", fontSize: 11.5, flexShrink: 0, whiteSpace: "nowrap" }} onClick={openEsxiMigration} data-tooltip="Convert ESXi VM to KVM">
                       <ArrowRightLeft size={11} aria-hidden="true" /> Migrate
@@ -1403,7 +1416,7 @@ export function App() {
                         {Boolean(selectedVm.protected) && <span className="badge warn">Protected</span>}
                       </div>
                       <div style={{ color: "var(--fg-muted)", fontSize: 12.5, marginTop: 4 }}>
-                        {String(selectedVm.guest_os)} · <span className="mono">{String(selectedHost?.name ?? selectedVm.host_id)}</span> · IP <span className="mono">{String(selectedVm.ip_address || "Air-gapped")}</span> · MAC <span className="mono">{String(selectedVm.mac_address)}</span>
+                        {!selectedVm.guest_os || selectedVm.guest_os === "Unknown" ? "OS not reported" : String(selectedVm.guest_os)} · <span className="mono">{String(selectedHost?.name ?? selectedVm.host_id)}</span> · IP <span className="mono">{String(selectedVm.ip_address || "not reported")}</span> · MAC <span className="mono">{!selectedVm.mac_address || selectedVm.mac_address === "00:00:00:00:00:00" ? "not reported" : String(selectedVm.mac_address)}</span>
                       </div>
                     </div>
 
@@ -1438,7 +1451,7 @@ export function App() {
                         onPointerEnter={() => void loadMigrateVmModal()}
                         onClick={() => setMigrateModalOpen(true)}
                       >
-                        <ArrowRightLeft size={13} /> vMotion
+                        <ArrowRightLeft size={13} /> Migrate
                       </button>
                       <div className="action-menu-wrap">
                         <button
@@ -1534,16 +1547,17 @@ export function App() {
                   <div className="spec-strip">
                     <div className="spec-cell">
                       <div className="kpi-label">Compute</div>
-                      <div className="spec-val">{String(selectedVm.vcpus)} vCPU <span className="spec-sub">· {String(selectedVm.cpu_usage_pct)}% active</span></div>
+                      <div className="spec-val">{String(selectedVm.vcpus)} vCPU <span className="spec-sub">· {vmUsageText(selectedVm, "cpu_usage_pct")}</span></div>
                     </div>
                     <div className="spec-cell">
                       <div className="kpi-label">Memory</div>
-                      <div className="spec-val">{Math.round(Number(selectedVm.memory_mb) / 1024)} GiB <span className="spec-sub">· {String(selectedVm.memory_usage_pct)}% active</span></div>
+                      <div className="spec-val">{Math.round(Number(selectedVm.memory_mb) / 1024)} GiB <span className="spec-sub">· {vmUsageText(selectedVm, "memory_usage_pct")}</span></div>
                     </div>
                     <div className="spec-cell">
                       <div className="kpi-label">Virtual storage</div>
-                      <div className="spec-val" title={String(selectedVm.datastore_id)}>
-                        {String(selectedVm.disk_gb)} GB <span className="spec-sub">· {middleTruncate(String(selectedVm.datastore_id), 22)}</span>
+                      <div className="spec-val" title={selectedVmDatastore ?? undefined}>
+                        {vmDiskText(selectedVm)}
+                        {selectedVmDatastore && <span className="spec-sub"> · {middleTruncate(selectedVmDatastore, 22)}</span>}
                       </div>
                     </div>
                   </div>
@@ -1625,7 +1639,7 @@ export function App() {
                   >
                     {provisionDatastores.map((d) => (
                       <option key={String(d.id)} value={String(d.id)}>
-                        Datastore: {String(d.name)} ({String(d.free_gb)}G free)
+                        Datastore: {String(d.name)} ({freeSpaceText(d)})
                       </option>
                     ))}
                   </select>
@@ -1871,7 +1885,7 @@ export function App() {
             maxPx={660}
             defaultPx={412}
             storageKey="opensphere.assist.w"
-            shortcutLabel="⌘J"
+            shortcutLabel={modShortcut("J")}
             gridRef={bodyGridRef}
             onToggleCollapse={() => setAssistOpen(false)}
           />
@@ -2000,6 +2014,7 @@ export function App() {
           <span>More</span>
         </button>
       </nav>
+      {toast && <div role="status" aria-live="polite" className={`toast ${toast.failed ? "err" : "ok"}`}>{toast.text}</div>}
       <RovingTooltipLayer />
     </div>
   );

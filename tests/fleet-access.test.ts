@@ -164,6 +164,7 @@ test("Operator guest history, audits, task results and events include only scope
     return id;
   };
   await request(`/api/v1/tasks/${await deletedBy("operator")}`, operator);
+  await request(`/api/v1/tasks/${await deletedBy("agent:operator")}`, operator);
   await request(`/api/v1/tasks/${await deletedBy("admin")}`, operator, undefined, 404);
   const taskList = await request<{ items: Json[] }>("/api/v1/tasks", operator);
   assert.deepEqual(taskList.items.filter((item) => item.action === "guest.exec").map((item) => item.id), [visibleTaskId]);

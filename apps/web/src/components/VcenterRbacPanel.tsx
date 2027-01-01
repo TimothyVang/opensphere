@@ -156,7 +156,7 @@ export function VcenterRbacPanel({ token, hosts, currentRole = "Administrator", 
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setErrorMsg(message);
-      notify?.(message);
+      notify?.(`Error: ${message}`);
     } finally {
       setBusy(false);
     }

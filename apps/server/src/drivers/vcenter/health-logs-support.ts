@@ -88,7 +88,10 @@ async function resolveHost(soap: VcenterSoapSession, host: HypervisorHost, esxiH
   } finally { await view.destroy(); }
 }
 
-function hostRefXml(ref: string): string { return `<vim25:host type="HostSystem">${xmlEscape(ref)}</vim25:host>`; }
+/** The `host` argument of DiagnosticManager calls. vCenter needs it; a standalone ESXi rejects it as InvalidRequest. */
+function diagnosticHostXml(soap: VcenterSoapSession, ref: string): string {
+  return soap.serviceContent.apiType === "HostAgent" ? "" : `<vim25:host type="HostSystem">${xmlEscape(ref)}</vim25:host>`;
+}
 
 export async function getEsxiHealth(transport: VcenterTransport, host: HypervisorHost, esxiHostRef?: string): Promise<EsxiHealth> {
   live(transport);
@@ -125,7 +128,7 @@ export async function queryDiagnosticLogs(transport: VcenterTransport, host: Hyp
     const manager = soap.serviceContent.diagnosticManager;
     if (!manager) throw new Error("DiagnosticManager is unavailable");
     const target = await resolveHost(soap, host, esxiHostRef);
-    const response = await soap.call(`<vim25:QueryDescriptions><vim25:_this type="DiagnosticManager">${xmlEscape(manager)}</vim25:_this>${hostRefXml(target.ref)}</vim25:QueryDescriptions>`);
+    const response = await soap.call(`<vim25:QueryDescriptions><vim25:_this type="DiagnosticManager">${xmlEscape(manager)}</vim25:_this>${diagnosticHostXml(soap, target.ref)}</vim25:QueryDescriptions>`);
     const typedDescs = xmlAllBlocks(response, "DiagnosticManagerLogDescriptor");
     return (typedDescs.length > 0 ? typedDescs : xmlAllBlocks(response, "returnval")).map((block) => ({
       key: field(block, "key") ?? "",
@@ -145,7 +148,7 @@ export async function browseDiagnosticLog(transport: VcenterTransport, host: Hyp
     const manager = soap.serviceContent.diagnosticManager;
     if (!manager) throw new Error("DiagnosticManager is unavailable");
     const target = await resolveHost(soap, host, esxiHostRef);
-    const response = await soap.call(`<vim25:BrowseDiagnosticLog><vim25:_this type="DiagnosticManager">${xmlEscape(manager)}</vim25:_this>${hostRefXml(target.ref)}<vim25:key>${xmlEscape(key)}</vim25:key><vim25:start>${start}</vim25:start><vim25:lines>${lines}</vim25:lines></vim25:BrowseDiagnosticLog>`);
+    const response = await soap.call(`<vim25:BrowseDiagnosticLog><vim25:_this type="DiagnosticManager">${xmlEscape(manager)}</vim25:_this>${diagnosticHostXml(soap, target.ref)}<vim25:key>${xmlEscape(key)}</vim25:key><vim25:start>${start}</vim25:start><vim25:lines>${lines}</vim25:lines></vim25:BrowseDiagnosticLog>`);
     const result = xmlTag(response, "returnval") ?? response;
     return { key, line_start: Number(field(result, "lineStart") ?? start), line_end: Number(field(result, "lineEnd") ?? start), lines: xmlAllBlocks(result, "lineText").map((line) => xmlUnescape(xmlTag(line, "lineText") ?? "")) };
   });
@@ -180,7 +183,7 @@ export async function generateSupportBundle(transport: VcenterTransport, host: H
     const manager = soap.serviceContent.diagnosticManager;
     if (!manager) throw new Error("DiagnosticManager is unavailable");
     const target = await resolveHost(soap, host, esxiHostRef);
-    const taskXml = await soap.call(`<vim25:GenerateLogBundles_Task><vim25:_this type="DiagnosticManager">${xmlEscape(manager)}</vim25:_this><vim25:includeDefault>${includeDefault}</vim25:includeDefault>${hostRefXml(target.ref)}</vim25:GenerateLogBundles_Task>`);
+    const taskXml = await soap.call(`<vim25:GenerateLogBundles_Task><vim25:_this type="DiagnosticManager">${xmlEscape(manager)}</vim25:_this><vim25:includeDefault>${includeDefault}</vim25:includeDefault>${diagnosticHostXml(soap, target.ref)}</vim25:GenerateLogBundles_Task>`);
     const taskRef = xmlUnescape(xmlTag(taskXml, "returnval") ?? "").trim();
     if (!taskRef) throw new Error("GenerateLogBundles_Task returned no task reference");
     const task = await soap.waitTask(taskRef);

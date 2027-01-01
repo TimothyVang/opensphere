@@ -221,7 +221,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
             )}
           </div>
           {hosts.some((h) => h.cluster_id === selectedCluster && h.driver === "esxi-bridge") ? (
-            <span className="badge neutral" title="vCenter runs DRS and HA for the hosts it manages">DRS / HA managed by vCenter</span>
+            <span className="badge neutral" title="On ESXi hosts, DRS and HA are vCenter features. OpenSphere does not run them.">DRS / HA need vCenter</span>
           ) : (
             <button className="btn primary" aria-expanded={review !== null} onClick={() => setReview(review ? null : recs)} disabled={recs.length === 0 || rebalancing}>
               <Zap size={13} /> Review moves
@@ -267,7 +267,7 @@ export function DrsHaSdnView({ token, clusters, hosts, onRefresh }: Props) {
                   <td data-label="Score" className="mono">{String(load?.utilization_score ?? 0)}%</td>
                   <td data-label="HA">
                     {h.driver === "esxi-bridge" ? (
-                      <span className="badge neutral">vSphere HA</span>
+                      <span style={{ color: "var(--fg-muted)" }} data-tooltip="HA on ESXi hosts is a vCenter feature">Needs vCenter</span>
                     ) : failed ? (
                       <button className="btn primary" aria-label={`Recover Host ${String(h.name)}`} onClick={() => recoverHost(String(h.id))}><RefreshCw size={12} /> Recover Host</button>
                     ) : (

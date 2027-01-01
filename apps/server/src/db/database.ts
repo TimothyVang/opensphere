@@ -367,6 +367,7 @@ export class OpenSphereDB {
     ensureColumn("vms", "secure_boot", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn("hosts", "external_id", "TEXT");
     ensureColumn("hosts", "cpu_mhz", "INTEGER NOT NULL DEFAULT 2400");
+    ensureColumn("hosts", "tls_fingerprint", "TEXT");
     ensureColumn("hosts", "vendor", "TEXT NOT NULL DEFAULT ''");
     ensureColumn("hosts", "model", "TEXT NOT NULL DEFAULT ''");
     ensureColumn("datastores", "external_id", "TEXT");

@@ -359,7 +359,7 @@ const TOOLS: McpToolDef[] = [
   {
     name: "opensphere_manage_alerts",
     title: "Manage native multi-hypervisor alerts and notification channels",
-    description: "List/create/delete native alert rules, evaluate alerts across hostd/Proxmox/KVM/ESXi, acknowledge or silence firing alerts, query persistent TSDB metrics, and manage webhook/Slack/PagerDuty channels.",
+    description: "Manage OpenSphere's own alerts, picked by action: list, create or delete rules, list firing alerts, acknowledge or silence one, add a notification channel, or query stored metrics. Covers every host type. For alarms raised by vCenter itself use opensphere_list_alarms and opensphere_acknowledge_alarm. Supports dry_run=true.",
     minRole: "Operator",
     mutating: true,
     tags: ["monitoring", "alerting", "metrics"],

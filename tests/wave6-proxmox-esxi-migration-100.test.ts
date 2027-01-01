@@ -528,7 +528,7 @@ test("SPEC-10: Standalone ESXi HostAgent pure-SOAP (6.5->8.0 negotiation, extern
       return new Response(`<objects><obj type="ContainerView">view-1</obj><propSet><name>view</name><val><ManagedObjectReference type="VirtualMachine">12</ManagedObjectReference></val></propSet></objects>`, { status: 200 });
     }
     if (body.includes("RetrievePropertiesEx") && body.includes("config.files.vmPathName")) {
-      return new Response(`<objects><obj type="VirtualMachine">12</obj><propSet><name>config.files.vmPathName</name><val>[datastore1] web01/web01.vmx</val></propSet></objects>`, { status: 200 });
+      return new Response(`<objects><obj type="VirtualMachine">12</obj><propSet><name>config.files.vmPathName</name><val>[datastore1] web01/web01.vmx</val></propSet><propSet><name>config.hardware.device</name><val><VirtualDevice xsi:type="VirtualDisk"><key>2000</key><backing xsi:type="VirtualDiskFlatVer2BackingInfo"><fileName>[datastore1] web01/web01.vmdk</fileName><diskMode>persistent</diskMode></backing><controllerKey>1000</controllerKey><unitNumber>0</unitNumber><capacityInKB>41943040</capacityInKB></VirtualDevice></val></propSet></objects>`, { status: 200 });
     }
     if (body.includes("RetrievePropertiesEx") && body.includes("<vim25:type>VirtualMachine</vim25:type>")) {
       return new Response(`<objects><obj type="VirtualMachine">12</obj><propSet><name>name</name><val>esxi-standalone-vm</val></propSet><propSet><name>runtime.powerState</name><val>poweredOn</val></propSet><propSet><name>config.hardware.numCPU</name><val>4</val></propSet><propSet><name>config.hardware.memoryMB</name><val>8192</val></propSet></objects>`, { status: 200 });

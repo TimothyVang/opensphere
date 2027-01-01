@@ -174,6 +174,7 @@ interface MetricChartCardProps {
   intervalSec: number;
   /** Right edge of the time axis. */
   endMs: number;
+  loaded: boolean;
 }
 
 const fmtMetric = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
@@ -182,7 +183,7 @@ const fmtClock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "
 
 const CHART = { height: 120, left: 40, right: 8, top: 10, bottom: 22 } as const;
 
-function MetricChartCard({ title, unitLabel, strokeVar, icon, series, fixedMax, rangeMinutes, intervalSec, endMs }: MetricChartCardProps) {
+function MetricChartCard({ title, unitLabel, strokeVar, icon, series, fixedMax, rangeMinutes, intervalSec, endMs, loaded }: MetricChartCardProps) {
   const [width, setWidth] = useState(360);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -351,7 +352,7 @@ function MetricChartCard({ title, unitLabel, strokeVar, icon, series, fixedMax, 
         )}
         {!chart && (
           <text x={CHART.left + plotW / 2} y={CHART.top + plotH / 2 - 6} textAnchor="middle" fill="var(--fg-muted)" fontSize={12}>
-            No samples in the last {range}
+            {loaded && !series ? "Not measured on this host" : `No samples in the last ${range}`}
           </text>
         )}
 
@@ -552,7 +553,7 @@ export function MonitoringPerfView({
       notify("Synced live ESXi HostSystem hardware and utilization stats");
       await loadAll();
     } catch (err: unknown) {
-      notify(`Host stats sync failed: ${err instanceof Error ? err.message : String(err)}`);
+      notify(`Failed to sync host stats: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -569,7 +570,7 @@ export function MonitoringPerfView({
   // The axis ends now, so a collector that stopped shows as a gap. A host clock running ahead moves the edge instead of hiding samples.
   const chartAxis = useMemo(() => {
     const newest = (perf?.series ?? []).flatMap((s) => s.timestamps.slice(-1).map((ts) => Date.parse(ts))).filter(Number.isFinite);
-    return { rangeMinutes, intervalSec: perf?.interval_sec ?? 20, endMs: Math.max(Date.now(), ...newest) };
+    return { rangeMinutes, intervalSec: perf?.interval_sec ?? 20, endMs: Math.max(Date.now(), ...newest), loaded: perf !== null };
   }, [perf, rangeMinutes]);
 
   const filteredEvents = useMemo(() => {
@@ -604,7 +605,7 @@ export function MonitoringPerfView({
 
   const redAlarmCount = alarms.filter((a) => a.status === "red").length;
   const yellowAlarmCount = alarms.filter((a) => a.status === "yellow").length;
-  const sourceMeta = perf ? SOURCE_LABELS[perf.source] : null;
+  const sourceMeta = perf?.series.length ? SOURCE_LABELS[perf.source] : null;
 
   const feedWarnings = useMemo(() => {
     const seen = new Set<string>();
@@ -664,9 +665,9 @@ export function MonitoringPerfView({
               className="select"
               value={hostFilter}
               onChange={(e) => setHostFilter(e.target.value)}
-              aria-label="Filter alarms and tasks by vCenter host"
+              aria-label="Filter alarms and tasks by host"
             >
-              <option value="">All Hosts ({vcenterHosts.length} vCenter)</option>
+              <option value="">All ESXi and vCenter hosts ({vcenterHosts.length})</option>
               {vcenterHosts.map((h) => (
                 <option key={String(h.id)} value={String(h.id)}>
                   {String(h.name)}
@@ -721,7 +722,7 @@ export function MonitoringPerfView({
           ) : (
             <div className="row" style={{ color: "var(--fg-muted)", fontSize: 13, padding: "6px 2px" }}>
               <CheckCircle2 size={15} style={{ color: "var(--status-ok)" }} />
-              <span>No triggered vCenter alarms across monitored inventory.</span>
+              <span>No triggered alarms on the ESXi and vCenter hosts.</span>
             </div>
           )
         ) : (

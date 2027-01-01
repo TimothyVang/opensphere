@@ -14,6 +14,7 @@ import {
 } from "./engine.js";
 import type { ParityHttpHelpers, ParityRestHandler, ParityServerContext } from "./parity-context.js";
 import { writeOvaStreaming } from "./ova-stream.js";
+import { randomVmMac } from "./mac.js";
 
 export interface ParsedOvfMetadata {
   name: string;
@@ -575,8 +576,7 @@ function insertImportedEsxiVmRow(
 ): Record<string, unknown> {
   const vmId = `vm-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  const macOctets = crypto.randomBytes(3);
-  const mac = `00:50:56:${macOctets[0]!.toString(16).padStart(2, "0")}:${macOctets[1]!.toString(16).padStart(2, "0")}:${macOctets[2]!.toString(16).padStart(2, "0")}`;
+  const mac = randomVmMac();
   const powerState = params.powerOn ? "poweredOn" : "poweredOff";
 
   ctx.db

@@ -81,7 +81,7 @@ OpenSphere serves MCP over Streamable HTTP at `/mcp`. Start with the sample flee
 | --- | --- | --- |
 | Claude Code | Yes | Directly over HTTP |
 | Claude Desktop | Yes, with a bridge | Through [`mcp-remote`](https://github.com/punkpeye/mcp-remote) on your computer |
-| ChatGPT | Not yet | See [why](#can-chatgpt-manage-esxi-vsphere-or-proxmox-through-opensphere) |
+| ChatGPT | Yes, over public HTTPS | Browser sign-in. See [how](#can-chatgpt-manage-esxi-vsphere-or-proxmox-through-opensphere) |
 
 ### Claude Code
 
@@ -128,7 +128,9 @@ Yes. Enrolled vCenter, ESXi, Proxmox VE, KVM and Hyper-V hosts share one invento
 
 ### Can ChatGPT manage ESXi, vSphere or Proxmox through OpenSphere?
 
-Not as a ChatGPT connector today. ChatGPT needs either a server without authentication or a browser-based OAuth sign-in, and it [cannot send an API token](https://developers.openai.com/apps-sdk/build/auth). OpenSphere always requires authentication and does not yet offer that sign-in page. Do not remove authentication to work around this. You can use OpenAI models in OpenSphere's own assistant by adding an OpenAI API key under **AI & MCP**.
+Yes, if ChatGPT can reach your server over public HTTPS. Set `OPENSPHERE_ISSUER` to that address, such as `https://opensphere.example.com`, then add `https://opensphere.example.com/mcp` as a custom MCP server in ChatGPT and choose OAuth. ChatGPT opens an OpenSphere sign-in page. Sign in there and choose **Look only** or **Look and change VMs**. ChatGPT never receives your password or administrator rights.
+
+The sign-in was tested with the official MCP client library, not yet from ChatGPT itself. To keep OpenSphere private, use OpenAI models in its own assistant instead: add an OpenAI API key under **AI & MCP**.
 
 ### What stops an agent from breaking something?
 
@@ -142,7 +144,7 @@ An agent with an `operator` token can skip the dry run and act on single VMs wit
 
 ### Has it been tested on real hypervisors?
 
-Partly. Mission Control's inspect, snapshot, restore, shutdown and start steps have been run on a real Proxmox VE 9.3 install. Snapshot, shutdown and start have been run on real KVM guests through OpenSphere's own host driver. vCenter has been tried only against a simulator, and ESXi and Hyper-V have not been tried on real hosts. The automated tests use simulated APIs. Try your own versions on a non-production host first, and [report what you find](https://github.com/TimothyVang/opensphere/issues/new).
+Partly. Mission Control's inspect, snapshot, restore, shutdown and start steps have been run on a real Proxmox VE 9.3 install. Snapshot, shutdown and start have been run on real KVM guests through OpenSphere's own host driver. Hyper-V on Windows 11 Pro has been run end to end with an existing test VM: start, stop, snapshot, restore, clone and delete. ESXi 8.0.3 has been run the same way, creating a VM included, as a standalone host installed inside a VM rather than on its own server. vCenter has been tried only against a simulator. The automated tests use simulated APIs. Try your own versions on a non-production host first, and [report what you find](https://github.com/TimothyVang/opensphere/issues/new).
 
 ## API and agents
 

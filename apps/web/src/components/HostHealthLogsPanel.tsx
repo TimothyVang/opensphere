@@ -56,7 +56,7 @@ export function HostHealthLogsPanel({ hostId, esxiHostRef, token, role, notify }
       } else {
         setLogs([]);
       }
-    } catch (error) { notify(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { notify(`Error: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); }
   }, [hostPath, esxiHostRef, request, notify, key, admin]);
 
@@ -71,7 +71,7 @@ export function HostHealthLogsPanel({ hostId, esxiHostRef, token, role, notify }
       const result = await request(`${hostPath}/logs?${params}`);
       setStart(Number(result.line_start ?? nextStart));
       setLines(Array.isArray(result.lines) ? result.lines.filter((line): line is string => typeof line === "string") : []);
-    } catch (error) { notify(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { notify(`Error: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); }
   };
 
@@ -81,7 +81,7 @@ export function HostHealthLogsPanel({ hostId, esxiHostRef, token, role, notify }
       const result = await request(`${hostPath}/support-bundle`, { method: "POST", body: JSON.stringify({ include_default: true, ...(esxiHostRef ? { esxi_host_ref: esxiHostRef } : {}) }) });
       const urls = Array.isArray(result.urls) ? result.urls.map(String) : [];
       notify(urls.length ? `Support bundle ready: ${urls.join(", ")}` : `Support bundle task started${result.cgi_fallback ? `; fallback: ${String(result.cgi_fallback)}` : ""}`);
-    } catch (error) { notify(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { notify(`Error: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); }
   };
 

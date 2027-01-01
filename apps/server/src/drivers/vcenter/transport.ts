@@ -217,6 +217,16 @@ export function parseRetrievePropertiesXml(xml: string): ParsedSoapObject[] {
   return fallbackBlocks.map(buildParsedSoapObject);
 }
 
+/** Sign-in answers from a host that has no vCenter REST API. Real ESXi 8 answers 400. */
+const NO_REST_STATUSES: ReadonlySet<number> = new Set([400, 404, 405, 501]);
+
+export class NoRestApiError extends Error {
+  constructor(detail: string) {
+    super(`${detail}. This host has no vCenter API, so this operation needs the host to be managed by vCenter.`);
+    this.name = "NoRestApiError";
+  }
+}
+
 export class VcenterTransport {
   private readonly fetchFn: FetchLike;
   private readonly hasCustomFetch: boolean;
@@ -359,7 +369,9 @@ export class VcenterTransport {
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
-      throw new Error(`vCenter /api/session authentication failed: ${await VcenterTransport.errorText(res)}`);
+      const detail = `vCenter /api/session authentication failed: ${await VcenterTransport.errorText(res)}`;
+      if (NO_REST_STATUSES.has(res.status)) throw new NoRestApiError(detail);
+      throw new Error(detail);
     }
     const headerToken = res.headers.get("vmware-api-session-id")?.trim();
     const text = (await res.text()).trim();
@@ -405,6 +417,20 @@ export class VcenterTransport {
           () => undefined,
         );
       }
+    }
+  }
+
+  /** Reads through the vCenter REST API, or through `standalone` when the host is an ESXi without one. */
+  async withRestOr<T>(
+    host: HypervisorHost,
+    fn: (call: VcenterRestCall) => Promise<T>,
+    standalone: () => T | Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.withRest(host, fn);
+    } catch (err) {
+      if (err instanceof NoRestApiError) return standalone();
+      throw err;
     }
   }
 
@@ -549,8 +575,8 @@ export class VcenterTransport {
           : paths.map((p) => `<vim25:pathSet>${xmlEscape(p)}</vim25:pathSet>`).join("");
       const objXml = refs
         .map((r) => {
-          const safeRef = assertVcenterSafeId(r, `${safeType} ref`);
-          return `<vim25:objectSet><vim25:obj type="${xmlEscape(safeType)}">${xmlEscape(safeRef)}</vim25:obj></vim25:objectSet>`;
+          // Not checked as an identifier: a standalone ESXi host builds these from names ("HaNetwork-VM Network").
+          return `<vim25:objectSet><vim25:obj type="${xmlEscape(safeType)}">${xmlEscape(r)}</vim25:obj></vim25:objectSet>`;
         })
         .join("");
 

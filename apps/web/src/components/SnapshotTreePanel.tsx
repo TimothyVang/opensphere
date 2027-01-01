@@ -134,12 +134,12 @@ export function SnapshotTreePanel(props: SnapshotTreePanelProps) {
       const text = await res.text();
       const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
       if (!res.ok) {
-        notify(String(parsed.detail || parsed.title || `Request failed (${res.status})`));
+        notify(`Error: ${String(parsed.detail || parsed.title || `request failed (${res.status})`)}`);
         return null;
       }
       return parsed;
     } catch (err: unknown) {
-      notify(err instanceof Error ? err.message : "Snapshot request failed");
+      notify(`Error: ${err instanceof Error ? err.message : "snapshot request failed"}`);
       return null;
     }
   };
@@ -310,9 +310,9 @@ export function SnapshotTreePanel(props: SnapshotTreePanelProps) {
             className="btn"
             disabled={busyAction !== null}
             onClick={() => void handleSyncFromVcenter()}
-            title="Refresh VirtualMachineSnapshotTree from vCenter"
+            title="Read the snapshot tree from the host again"
           >
-            <RefreshCw size={12} /> Sync from vCenter
+            <RefreshCw size={12} /> Sync from host
           </button>
           {isVcenterBacked && !consolidationNeeded && (
             <button

@@ -206,6 +206,7 @@ CREATE TABLE IF NOT EXISTS hosts (
   hypervisor_version TEXT NOT NULL,
   vendor TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
+  tls_fingerprint TEXT,
   created_at TEXT NOT NULL
 );
 

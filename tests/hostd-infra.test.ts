@@ -314,3 +314,21 @@ test("hostd: a stateless (live-booted) host restores its HA config from its prof
   assert.equal((await other.restoreProfile()).restored, false);
   await other.close();
 });
+
+test("host size is read from hostd health and from virsh nodeinfo", async () => {
+  const { KvmLibvirtAdapter, OpenSphereHostdAdapter } = await import("../apps/server/src/drivers/index.js");
+  const hostd = new OpenSphereHostdAdapter(async () => Response.json({ cpu_model: "EPYC", cpu_cores: 16, memory_mb: 32_768, free_memory_mb: 8_192 }));
+  assert.deepEqual(await hostd.readHardware({ id: "h", name: "h", address: "10.0.0.11", driver: "hostd" }), {
+    cpu_model: "EPYC", cpu_cores: 16, memory_mb: 32_768, memory_used_mb: 24_576,
+  });
+  const kvm = new KvmLibvirtAdapter(async (_cmd, args) => ({
+    code: 0,
+    stderr: "",
+    stdout: args.includes("nodeinfo")
+      ? "CPU model:           x86_64\nCPU(s):              8\nCPU frequency:       2400 MHz\nMemory size:         16777216 KiB\n"
+      : "total  :             16777216 KiB\nfree   :              4194304 KiB\nbuffers:              1048576 KiB\ncached :              3145728 KiB\n",
+  }));
+  assert.deepEqual(await kvm.readHardware({ id: "k", name: "k", address: "10.0.0.12", driver: "kvm-ssh" }), {
+    cpu_cores: 8, cpu_mhz: 2400, memory_mb: 16_384, memory_used_mb: 8_192,
+  });
+});

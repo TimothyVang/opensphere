@@ -18,6 +18,7 @@ import {
   queryEntityPerformance,
 } from "../apps/server/src/drivers/vcenter/monitoring.js";
 import {
+  queryMonitoringPerformance,
   recordTelemetrySample,
   syncHostHardwareStats,
 } from "../apps/server/src/virtualization/vcenter-monitoring.js";
@@ -868,6 +869,33 @@ test("Monitoring service, REST endpoints, MCP tools (including dry_run & RBAC), 
 
     assert.equal(vc.openSoapSessions(), 0);
     assert.equal(vc.openRestSessions(), 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test("metrics a driver never measures are left out instead of charted as zeros", async () => {
+  const registry = new HypervisorDriverRegistry();
+  const app = createOpenSphereApp({ dbPath: ":memory:", enableTelemetryTimer: false, drivers: registry });
+  try {
+    const ctx = buildParityServerContext({
+    db: app.db.sqlite,
+    sso: app.sso,
+    fleet: app.fleet,
+    sdn: app.sdn,
+    drivers: registry,
+  });
+    const metrics = async (): Promise<string[]> =>
+      [...new Set((await queryMonitoringPerformance(ctx, "vm", "vm-101", 60)).series.map((s) => s.metric_id))];
+    recordTelemetrySample(ctx, "vm", "vm-101", { cpu_usage_pct: 0, memory_usage_pct: 0 });
+    assert.ok((await metrics()).includes("disk.usage.average"), "the simulator measures everything, zero included");
+
+    app.db.sqlite.prepare("UPDATE hosts SET driver = 'hyperv' WHERE id = (SELECT host_id FROM vms WHERE id = 'vm-101')").run();
+    app.db.sqlite.prepare("UPDATE vms SET cpu_usage_pct = 0, memory_usage_pct = 0 WHERE id = 'vm-101'").run();
+    assert.deepEqual(await metrics(), []);
+
+    recordTelemetrySample(ctx, "vm", "vm-101", { cpu_usage_pct: 0, memory_usage_pct: 0, net_kbps: 12 });
+    assert.deepEqual(await metrics(), ["net.usage.average"], "a value some feed did report is charted");
   } finally {
     await app.close();
   }

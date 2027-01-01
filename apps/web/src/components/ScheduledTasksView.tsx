@@ -79,7 +79,7 @@ export function ScheduledTasksView({ token, hosts, vms, onRefresh, notify }: Pro
       notify(label);
       await Promise.all([load(), onRefresh()]);
     } catch (err) {
-      notify(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
+      notify(`Error: ${label} failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }

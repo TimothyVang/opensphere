@@ -202,7 +202,7 @@ export async function getEsxiProfilesAndVlcm(transport: VcenterTransport, host: 
       throw error;
     }
   });
-  return transport.withRest(host, async (call) => {
+  return transport.withRestOr<Record<string, unknown>>(host, async (call) => {
     const clustersRes = await call("GET", "/api/vcenter/cluster");
     if (!clustersRes.ok) {
       if (clustersRes.status === 400 || clustersRes.status === 404) return { profiles, vlcm: { mode: "classic_baselines" } };
@@ -220,7 +220,7 @@ export async function getEsxiProfilesAndVlcm(transport: VcenterTransport, host: 
     if (state.status === 400 || state.status === 404 || compliance.status === 400 || compliance.status === 404) return { profiles, vlcm: { mode: "classic_baselines" } };
     if (!state.ok || !compliance.ok) throw new Error("Unable to read vLCM cluster software state");
     return { profiles, vlcm: { mode: "desired_state", software: await state.json(), compliance: await compliance.json() } };
-  });
+  }, () => ({ profiles, vlcm: { mode: "classic_baselines" } }));
 }
 
 export type EsxiLifecycleAction =
