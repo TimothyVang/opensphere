@@ -2131,7 +2131,7 @@ export class FleetEngine {
       throw new Error(driverRes.detail);
     }
     const identity = typeof driverRes.data?.external_id === "string" ? driverRes.data.external_id : null;
-    if ((host.driver === "hostd" || host.driver === "proxmox" || host.driver === "kvm-ssh") && !identity) {
+    if ((host.driver === "hostd" || host.driver === "proxmox" || host.driver === "kvm-ssh" || host.driver === "hyperv") && !identity) {
       throw new Error("Created snapshot has no native identity.");
     }
     const power = driverRes.data?.restore_power_state === "poweredOff" ? "poweredOff" : vm.power_state;

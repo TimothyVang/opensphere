@@ -2030,7 +2030,9 @@ export class OpenSphereMcpHandler {
           errors.push(`Network ${String(args.network_id)} not found`);
         }
         if (vms.some((v) => v.name === String(args.name).trim())) warnings.push(`A VM named ${String(args.name)} already exists`);
-        if (ds && args.disk_gb !== undefined && Number(args.disk_gb) > Number(ds.free_gb)) {
+        if (ds && Number(ds.capacity_gb) === 0) {
+          warnings.push(`Free space on datastore ${String(ds.name)} is not known to OpenSphere; check it on the host`);
+        } else if (ds && args.disk_gb !== undefined && Number(args.disk_gb) > Number(ds.free_gb)) {
           errors.push(`Datastore ${String(ds.name)} has ${String(ds.free_gb)} GB free, request needs ${String(args.disk_gb)} GB`);
         }
         plan = {
@@ -2109,6 +2111,8 @@ export class OpenSphereMcpHandler {
         const vm = findVm(args.vm_id);
         const action = String(args.action) as PowerAction;
         if (vm) {
+          const reason = this.fleet.vmGuardReason(vm.id, "power");
+          if (reason) errors.push(reason);
           const to = TARGET_POWER_STATE[action];
           if (action !== "reset" && vm.power_state === to) warnings.push(`VM ${vm.name} is already ${to}; no change`);
           if (action === "reset" && vm.power_state !== "poweredOn") warnings.push(`VM ${vm.name} is ${vm.power_state}; reset will power it on`);
@@ -2120,6 +2124,8 @@ export class OpenSphereMcpHandler {
       case "opensphere_reconfigure_vm": {
         const vm = findVm(args.vm_id);
         if (vm) {
+          const reason = this.fleet.vmGuardReason(vm.id, "reconfigure");
+          if (reason) errors.push(reason);
           const keys = ["name", "vcpus", "memory_mb", "add_disk_gb", "cdrom_iso", "notes"].filter((k) => k in args);
           if (keys.length === 0) errors.push("Nothing to change");
           if (typeof args.name === "string" && vms.some((v) => v.name === args.name && v.id !== vm.id)) warnings.push(`A VM named ${args.name} already exists`);
@@ -2163,6 +2169,8 @@ export class OpenSphereMcpHandler {
       case "opensphere_migrate_vm": {
         const vm = findVm(args.vm_id);
         const host = findHost(args.host_id, true);
+        const reason = vm ? this.fleet.vmGuardReason(vm.id, "migrate") : null;
+        if (reason) errors.push(reason);
         if (vm && host && vm.host_id === host.id) errors.push(`VM ${vm.name} is already on host ${String(host.name)}`);
         plan = { vm: vm ? { id: vm.id, name: vm.name } : null, from_host_id: vm?.host_id ?? null, to_host_id: host?.id ?? null };
         break;

@@ -991,6 +991,20 @@ export class KvmLibvirtAdapter implements HypervisorAdapter {
   }
 }
 
+const HYPERV_GUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export function hypervVmId(value: unknown): string | undefined {
+  return typeof value === "string" && HYPERV_GUID_RE.test(value) ? value.toLowerCase() : undefined;
+}
+/** Line written to a VM's Notes naming the disk OpenSphere created for it; only that file is removed with the VM. */
+const HYPERV_DISK_MARKER = "OpenSphere disk: ";
+
+/** PowerShell single-quoted literal. PowerShell also ends such strings on typographic quotes, so those are doubled too. */
+function psLiteral(value: string, label: string): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed || trimmed.length > 256 || /[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error(`Invalid ${label}: "${trimmed}"`);
+  return `'${trimmed.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+}
+
 // ============================================================================
 // 3. HyperVAdapter (Windows PowerShell Hyper-V cmdlets with strict validation)
 // ============================================================================
@@ -1008,14 +1022,40 @@ export class HyperVAdapter implements HypervisorAdapter {
     return this.hasCustomRunner || isLiveDriversEnabled();
   }
 
-  private computerArg(host: HypervisorHost): string {
-    const addr = assertSafeHostAddress(host.address, "Hyper-V host address");
-    if (addr === "localhost" || addr === "127.0.0.1") return "";
-    return ` -ComputerName '${addr}'`;
+  private isLocal(host: HypervisorHost): boolean {
+    const addr = assertSafeHostAddress(host.address, "Hyper-V host address").toLowerCase();
+    return addr === "localhost" || addr === "127.0.0.1";
   }
 
-  private async runPowerShell(operation: string, psCommand: string, detailOnSuccess: string): Promise<DriverExecutionResult> {
-    const args = ["-NoProfile", "-NonInteractive", "-Command", psCommand];
+  /** Every script stops at its first error, prints one line on failure, and reaches the host through `@h`. */
+  private script(host: HypervisorHost, steps: string[]): string[] {
+    const target = this.isLocal(host) ? "@{}" : `@{ComputerName='${assertSafeHostAddress(host.address, "Hyper-V host address")}'}`;
+    const body = [
+      "$ErrorActionPreference='Stop'",
+      "$ProgressPreference='SilentlyContinue'",
+      "$WarningPreference='SilentlyContinue'",
+      "[Console]::OutputEncoding=[Text.Encoding]::UTF8",
+      `$h=${target}`,
+      ...steps,
+    ].join("; ");
+    return ["-NoProfile", "-NonInteractive", "-Command", `try { ${body} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`];
+  }
+
+  /** Sets `$vm`: by Hyper-V's own Id when inventory has it, otherwise by a name that must match exactly one VM. */
+  private findVm(vm: HypervisorVmSpec, variable = "$vm"): string {
+    const id = hypervVmId(vm.external_id);
+    const filter = id ? `-Id '${id}'` : `-Name '${assertSafeIdentifier(vm.name, "VM name")}'`;
+    return `${variable}=@(Get-VM @h ${filter}); if (${variable}.Count -ne 1) { throw 'The VM name matches more than one VM on this host. Synchronize the host inventory first.' }; ${variable}=${variable}[0]`;
+  }
+
+  private async runPowerShell(
+    host: HypervisorHost,
+    operation: string,
+    steps: string[],
+    detailOnSuccess: string,
+    timeoutMs = 60_000,
+  ): Promise<DriverExecutionResult> {
+    const args = this.script(host, steps);
     const commands = [{ cmd: "powershell.exe", args }];
     if (!this.canExecuteLive()) {
       recordDriverOpMetric(this.kind, operation, "dry_run");
@@ -1029,38 +1069,21 @@ export class HyperVAdapter implements HypervisorAdapter {
         detail: `${detailOnSuccess} (dry-run; set OPENSPHERE_ENABLE_LIVE_DRIVERS=1 to execute)`,
       };
     }
-    const res = await this.runner("powershell.exe", args);
-    if (res.code !== 0) {
-      recordDriverOpMetric(this.kind, operation, "error");
-      return {
-        ok: false,
-        driver: this.kind,
-        operation,
-        live_executed: true,
-        dry_run: false,
-        commands,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        detail: `powershell.exe exited with code ${res.code}: ${res.stderr.trim() || res.stdout.trim()}`,
-      };
+    const res = await this.runner("powershell.exe", args, { timeoutMs });
+    const ok = res.code === 0;
+    recordDriverOpMetric(this.kind, operation, ok ? "success" : "error");
+    const executed = { driver: this.kind, operation, live_executed: true, dry_run: false, commands, stdout: res.stdout, stderr: res.stderr };
+    if (!ok) {
+      return { ...executed, ok, detail: `powershell.exe exited with code ${res.code}: ${res.stderr.trim() || res.stdout.trim()}` };
     }
-    recordDriverOpMetric(this.kind, operation, "success");
-    return {
-      ok: true,
-      driver: this.kind,
-      operation,
-      live_executed: true,
-      dry_run: false,
-      commands,
-      stdout: res.stdout,
-      stderr: res.stderr,
-      detail: detailOnSuccess,
-    };
+    const json = res.stdout.trim();
+    const data = json.startsWith("{") ? (JSON.parse(json) as Record<string, unknown>) : undefined;
+    const note = typeof data?.note === "string" && data.note ? `. ${data.note}` : "";
+    return { ...executed, ok, detail: `${detailOnSuccess}${note}`, ...(data ? { data } : {}) };
   }
 
   async probe(host: HypervisorHost): Promise<HostProbeResult> {
     const t0 = Date.now();
-    const comp = this.computerArg(host);
     if (!this.canExecuteLive()) {
       recordDriverOpMetric(this.kind, "probe", "dry_run");
       return {
@@ -1074,11 +1097,7 @@ export class HyperVAdapter implements HypervisorAdapter {
       };
     }
     try {
-      const res = await this.runner(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", `(Get-VMHost${comp}).ComputerName`],
-        { timeoutMs: 8000 },
-      );
+      const res = await this.runner("powershell.exe", this.script(host, ["(Get-VMHost @h).ComputerName"]), { timeoutMs: 15_000 });
       const ok = res.code === 0;
       recordDriverOpMetric(this.kind, "probe", ok ? "success" : "error");
       return {
@@ -1105,17 +1124,19 @@ export class HyperVAdapter implements HypervisorAdapter {
   }
 
   async listHostVms(host: HypervisorHost): Promise<RemoteVmSummary[]> {
-    const comp = this.computerArg(host);
     if (!this.canExecuteLive()) {
       recordDriverOpMetric(this.kind, "listHostVms", "dry_run");
       return [];
     }
-    const res = await this.runner("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `Get-VM${comp} | Select-Object Id,Name,State,ProcessorCount,MemoryAssigned | ConvertTo-Json -Compress`,
-    ]);
+    // One stale VM registration makes Get-VM report ObjectNotFound next to the VMs it can read. Only that error is
+    // tolerated, and never when nothing was readable: an empty answer would drop every VM from inventory.
+    const res = await this.runner("powershell.exe", this.script(host, [
+      "$e=@()",
+      "$vms=@(Get-VM @h -ErrorAction SilentlyContinue -ErrorVariable e)",
+      "foreach ($x in $e) { if ($vms.Count -eq 0 -or $x.CategoryInfo.Category -ne 'ObjectNotFound') { throw $x } }",
+      "$rows=@($vms | ForEach-Object { @{ Id=[string]$_.Id; Name=$_.Name; State=[int]$_.State; ProcessorCount=$_.ProcessorCount; MemoryStartup=$_.MemoryStartup } })",
+      "ConvertTo-Json -Compress -InputObject $rows",
+    ]), { timeoutMs: 60_000 });
     if (res.code !== 0) {
       recordDriverOpMetric(this.kind, "listHostVms", "error");
       throw new Error(`Hyper-V Get-VM failed (code ${res.code}): ${res.stderr.trim()}`);
@@ -1136,111 +1157,198 @@ export class HyperVAdapter implements HypervisorAdapter {
         name: String(item.Name),
         power_state,
         vcpus: item.ProcessorCount ? Number(item.ProcessorCount) : undefined,
-        memory_mb: item.MemoryAssigned ? Math.round(Number(item.MemoryAssigned) / (1024 * 1024)) : undefined,
+        memory_mb: item.MemoryStartup ? Math.round(Number(item.MemoryStartup) / (1024 * 1024)) : undefined,
       };
     });
   }
 
+  /**
+   * Steps shared by create and clone: make `$new` from a disk at `$disk`, apply `configure`, and undo both if anything
+   * after New-VM fails. The disk sits in the host's own default folder because nothing else is known to exist there.
+   */
+  private newVmSteps(host: HypervisorHost, safeName: string, prepare: string[], newVm: string, configure: string[]): string[] {
+    const dropDisk = this.isLocal(host) ? "if (Test-Path -LiteralPath $disk) { Remove-Item -LiteralPath $disk -Force }" : "";
+    return [
+      `if (@(Get-VM @h -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${safeName}' }).Count) { throw 'A VM named ${safeName} already exists on this host.' }`,
+      `$disk=(Get-VMHost @h).VirtualHardDiskPath.TrimEnd('\\')+'\\${safeName}.vhdx'`,
+      "$note=''; $new=$null; $copied=$false",
+      `try { ${[
+        ...prepare,
+        newVm,
+        `Set-VM -VM $new -Notes ('${HYPERV_DISK_MARKER}'+$disk)`,
+        "if ($new.PSObject.Properties['AutomaticCheckpointsEnabled']) { Set-VM -VM $new -AutomaticCheckpointsEnabled $false }",
+        ...configure,
+      ].join("; ")} } catch { $failed=$_; if ($new) { Remove-VM -VM $new -Force }; if ($new -or $copied) { ${dropDisk} }; throw $failed }`,
+      "ConvertTo-Json -Compress @{ external_id=[string]$new.Id; disk_path=$disk; note=$note }",
+    ];
+  }
+
   async createVm(host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
     const safeName = assertSafeIdentifier(vm.name, "VM name");
     const vcpus = assertPositiveInt(vm.vcpus, "vcpus", 1, 240);
     const memBytes = assertPositiveInt(vm.memory_mb, "memory_mb", 128, 4_194_304) * 1024 * 1024;
     const diskBytes = assertPositiveInt(vm.disk_gb, "disk_gb", 1, 65536) * 1024 * 1024 * 1024;
-    const vhdPath = `C:\\ProgramData\\OpenSphere\\VHDs\\${safeName}.vhdx`;
-    const ps = `New-VM${comp} -Name '${safeName}' -MemoryStartupBytes ${memBytes} -Generation 2 -NewVHDPath '${vhdPath}' -NewVHDSizeBytes ${diskBytes}; Set-VMProcessor${comp} -VMName '${safeName}' -Count ${vcpus}`;
-    return this.runPowerShell("createVm", ps, `Hyper-V created VM ${safeName} (${vcpus} vCPU)`);
+    const configure = [`Set-VMProcessor -VM $new -Count ${vcpus}`];
+    if (vm.secure_boot === false) configure.push("Set-VMFirmware -VM $new -EnableSecureBoot Off");
+    else if (!/windows/i.test(vm.guest_os)) configure.push("Set-VMFirmware -VM $new -SecureBootTemplate MicrosoftUEFICertificateAuthority");
+    if (vm.network_name) {
+      const network = psLiteral(vm.network_name, "network name");
+      configure.push(
+        `$switch=@(Get-VMSwitch @h | Where-Object { $_.Name -eq ${network} })`,
+        `if ($switch.Count -eq 1) { Get-VMNetworkAdapter -VM $new | Connect-VMNetworkAdapter -SwitchName $switch[0].Name } else { $note='The network adapter is not connected: this host has no single virtual switch named '+${network}+'.' }`,
+      );
+    }
+    const steps = this.newVmSteps(
+      host,
+      safeName,
+      [],
+      `$new=New-VM @h -Name '${safeName}' -MemoryStartupBytes ${memBytes} -Generation 2 -NewVHDPath $disk -NewVHDSizeBytes ${diskBytes}`,
+      configure,
+    );
+    return this.runPowerShell(host, "createVm", steps, `Hyper-V created VM ${safeName} (${vcpus} vCPU)`, 180_000);
   }
 
   async powerVm(host: HypervisorHost, vm: HypervisorVmSpec, action: HypervisorPowerAction): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
     const cmdMap: Record<HypervisorPowerAction, string> = {
-      on: `Start-VM${comp} -Name '${safeName}'`,
-      off: `Stop-VM${comp} -Name '${safeName}'`,
-      destroy: `Stop-VM${comp} -Name '${safeName}' -TurnOff -Force`,
-      reset: `Restart-VM${comp} -Name '${safeName}' -Force`,
-      reboot: `Restart-VM${comp} -Name '${safeName}' -Force`,
-      suspend: `Suspend-VM${comp} -Name '${safeName}'`,
-      resume: `Resume-VM${comp} -Name '${safeName}'`,
+      on: "if ($vm.State -eq 'Paused') { Resume-VM -VM $vm } else { Start-VM -VM $vm }",
+      off: "Stop-VM -VM $vm -TurnOff -Force",
+      destroy: "Stop-VM -VM $vm -TurnOff -Force",
+      reset: "Restart-VM -VM $vm -Type Reset -Force",
+      reboot: "Restart-VM -VM $vm -Type Reset -Force",
+      suspend: "Suspend-VM -VM $vm",
+      resume: "if ($vm.State -eq 'Saved') { Start-VM -VM $vm } else { Resume-VM -VM $vm }",
     };
     const ps = cmdMap[action];
     if (!ps) throw new Error(`Unsupported Hyper-V power action: ${action}`);
-    return this.runPowerShell(`powerVm.${action}`, ps, `Hyper-V executed ${action} on ${safeName}`);
+    return this.runPowerShell(host, `powerVm.${action}`, [this.findVm(vm), ps], `Hyper-V executed ${action} on ${vm.name}`);
+  }
+
+  /** Asks the guest through Hyper-V integration services and gives it five minutes to shut down. */
+  async guestPower(host: HypervisorHost, vm: HypervisorVmSpec, action: "shutdown" | "reboot"): Promise<DriverExecutionResult> {
+    // Stop-VM -Force cuts the power when the guest does not answer, so the shutdown service is called directly.
+    const steps =
+      action === "shutdown"
+        ? [
+            "$cs=Get-CimInstance @h -Namespace root/virtualization/v2 -ClassName Msvm_ComputerSystem -Filter \"Name='$($vm.Id)'\"",
+            "$svc=Get-CimAssociatedInstance -InputObject $cs -ResultClassName Msvm_ShutdownComponent",
+            "$code=if ($svc) { (Invoke-CimMethod -InputObject $svc -MethodName InitiateShutdown -Arguments @{ Force=$true; Reason='OpenSphere' }).ReturnValue } else { 'none' }",
+            "if (@('0','4096') -notcontains [string]$code) { throw \"The guest cannot shut itself down: its Hyper-V shutdown service did not answer (code $code). Use power off to cut the power.\" }",
+            "$until=(Get-Date).AddMinutes(5)",
+            "while ([string](Get-VM @h -Id $vm.Id).State -ne 'Off') { if ((Get-Date) -gt $until) { throw 'The guest did not shut down within five minutes. It is still on.' }; Start-Sleep -Seconds 1 }",
+          ]
+        : ["Restart-VM -VM $vm -Type Reboot -Force"];
+    return this.runPowerShell(host, `guestPower.${action}`, [this.findVm(vm), ...steps], `The guest of ${vm.name} accepted the ${action}`, 330_000);
   }
 
   async cloneVm(host: HypervisorHost, sourceVm: HypervisorVmSpec, targetVm: HypervisorVmSpec): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
-    const safeSrc = assertSafeIdentifier(sourceVm.name, "source VM name");
     const safeDst = assertSafeIdentifier(targetVm.name, "target VM name");
+    const vcpus = assertPositiveInt(targetVm.vcpus, "vcpus", 1, 240);
     const memBytes = assertPositiveInt(targetVm.memory_mb, "memory_mb", 128, 4_194_304) * 1024 * 1024;
-    const dstVhd = `C:\\ProgramData\\OpenSphere\\VHDs\\${safeDst}.vhdx`;
-    const ps = `Copy-Item -Path 'C:\\ProgramData\\OpenSphere\\VHDs\\${safeSrc}.vhdx' -Destination '${dstVhd}' -Force; New-VM${comp} -Name '${safeDst}' -MemoryStartupBytes ${memBytes} -Generation 2 -VHDPath '${dstVhd}'`;
-    return this.runPowerShell("cloneVm", ps, `Hyper-V cloned ${safeSrc} -> ${safeDst}`);
+    const steps = [
+      this.findVm(sourceVm, "$src"),
+      "if ($src.State -ne 'Off') { throw 'Power off the source VM before cloning it.' }",
+      "$disks=@(Get-VMHardDiskDrive -VM $src)",
+      "if ($disks.Count -ne 1 -or $disks[0].Path -notmatch '\\.a?vhdx?$') { throw 'Cloning needs a source VM with exactly one virtual disk file.' }",
+      ...this.newVmSteps(
+        host,
+        safeDst,
+        // Convert-VHD writes one standalone disk even when the source has checkpoints.
+        ["Convert-VHD @h -Path $disks[0].Path -DestinationPath $disk -VHDType Dynamic", "$copied=$true"],
+        `$new=New-VM @h -Name '${safeDst}' -MemoryStartupBytes ${memBytes} -Generation $src.Generation -VHDPath $disk`,
+        [
+          `Set-VMProcessor -VM $new -Count ${vcpus}`,
+          "if ($src.Generation -eq 2) { $fw=Get-VMFirmware -VM $src; Set-VMFirmware -VM $new -EnableSecureBoot $fw.SecureBoot; if ($fw.SecureBoot -eq 'On') { Set-VMFirmware -VM $new -SecureBootTemplate $fw.SecureBootTemplate } }",
+          "$switch=@(Get-VMNetworkAdapter -VM $src | Where-Object { $_.SwitchName })",
+          "if ($switch.Count) { Get-VMNetworkAdapter -VM $new | Connect-VMNetworkAdapter -SwitchName $switch[0].SwitchName }",
+        ],
+      ),
+    ];
+    return this.runPowerShell(host, "cloneVm", steps, `Hyper-V cloned ${sourceVm.name} -> ${safeDst}`, 1_800_000);
   }
 
   async migrateVm(sourceHost: HypervisorHost, targetHost: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(sourceHost);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
     const safeTarget = assertSafeHostAddress(targetHost.address, "target Hyper-V host");
-    const ps = `Move-VM${comp} -Name '${safeName}' -DestinationHost '${safeTarget}' -IncludeStorage -DestinationStoragePath 'C:\\ProgramData\\OpenSphere\\VMs\\${safeName}'`;
-    return this.runPowerShell("migrateVm", ps, `Hyper-V Move-VM migrated ${safeName} -> ${safeTarget}`);
+    const steps = [
+      this.findVm(vm),
+      `$dest=(Get-VMHost -ComputerName '${safeTarget}').VirtualHardDiskPath.TrimEnd('\\')+'\\'+[string]$vm.Id`,
+      `Move-VM -VM $vm -DestinationHost '${safeTarget}' -IncludeStorage -DestinationStoragePath $dest`,
+    ];
+    return this.runPowerShell(sourceHost, "migrateVm", steps, `Hyper-V Move-VM migrated ${vm.name} -> ${safeTarget}`, 3_600_000);
   }
 
   async createSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
-    const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
-    return this.runPowerShell(
-      "createSnapshot",
-      `Checkpoint-VM${comp} -Name '${safeName}' -SnapshotName '${safeSnap}'`,
-      `Hyper-V Checkpoint-VM created "${safeSnap}" for ${safeName}`,
-    );
+    const snap = psLiteral(snapName, "snapshot name");
+    const steps = [
+      this.findVm(vm),
+      `if (@(Get-VMSnapshot -VM $vm | Where-Object { $_.Name -eq ${snap} }).Count) { throw 'This VM already has a checkpoint with that name.' }`,
+      "$suspended=@('Paused','Saved') -contains [string]$vm.State",
+      `$s=Checkpoint-VM -VM $vm -SnapshotName ${snap} -Passthru`,
+      // A production checkpoint of a running VM holds disks only, so restoring it leaves the VM off.
+      "$off=[string]$s.State -eq 'Off'",
+      "ConvertTo-Json -Compress @{ external_id='hyperv:'+[string]$s.Id+$(if ($suspended) { ':suspended' }); restore_power_state=$(if ($off) { 'poweredOff' }) }",
+    ];
+    return this.runPowerShell(host, "createSnapshot", steps, `Hyper-V Checkpoint-VM created "${snapName}" for ${vm.name}`, 600_000);
   }
 
-  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
-    const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
-    return this.runPowerShell(
-      "revertSnapshot",
-      `Restore-VMSnapshot${comp} -VMName '${safeName}' -Name '${safeSnap}' -Confirm:$false`,
-      `Hyper-V Restore-VMSnapshot reverted ${safeName} to "${safeSnap}"`,
+  /** Sets `$s` to the one checkpoint with this name. */
+  private findSnapshot(snapName: string): string {
+    return `$s=@(Get-VMSnapshot -VM $vm | Where-Object { $_.Name -eq ${psLiteral(snapName, "snapshot name")} }); if ($s.Count -ne 1) { throw ('Expected one checkpoint with that name, found '+$s.Count+'.') }; $s=$s[0]`;
+  }
+
+  async revertSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string, expectedIdentity?: string): Promise<DriverExecutionResult> {
+    const [, id, suspended] = /^hyperv:([0-9a-f-]{36})(:suspended)?$/i.exec(expectedIdentity ?? "") ?? [];
+    if (expectedIdentity !== undefined && !hypervVmId(id)) throw new SnapshotIdentityError();
+    const steps = [this.findVm(vm), this.findSnapshot(snapName)];
+    if (id) steps.push(`if ([string]$s.Id -ne '${id}') { throw '${SnapshotIdentityError.detail}' }`);
+    steps.push(
+      "$want=if ([string]$s.State -eq 'Off') { 'Off' } else { 'Saved' }",
+      "$t0=Get-Date; $until=$t0.AddMinutes(1)",
+      "Restore-VMSnapshot -VMSnapshot $s -Confirm:$false",
+      // Get-VM can report the state from before the restore for about a second. Hyper-V resumes a VM that was
+      // running by itself, and only an uptime that began after the restore tells that from the old state.
+      "while ($true) { $now=Get-VM @h -Id $vm.Id; $state=[string]$now.State; if ($state -eq $want -or ($want -eq 'Saved' -and $state -eq 'Running' -and $now.Uptime -le ((Get-Date)-$t0))) { break }; if ((Get-Date) -gt $until) { throw \"The VM did not reach the $want state after the revert.\" }; Start-Sleep -Milliseconds 250 }",
+      suspended ? "if ($state -eq 'Running') { Save-VM -VM $now }" : "if ($state -eq 'Saved') { Start-VM -VM $now }",
     );
+    const res = await this.runPowerShell(host, "revertSnapshot", steps, `Hyper-V Restore-VMSnapshot reverted ${vm.name} to "${snapName}"`, 600_000);
+    if (!res.ok && res.stderr?.includes(SnapshotIdentityError.detail)) throw new SnapshotIdentityError();
+    return res;
   }
 
   async deleteSnapshot(host: HypervisorHost, vm: HypervisorVmSpec, snapName: string): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
-    const safeSnap = assertSafeIdentifier(snapName, "snapshot name");
-    return this.runPowerShell(
-      "deleteSnapshot",
-      `Remove-VMSnapshot${comp} -VMName '${safeName}' -Name '${safeSnap}' -Confirm:$false`,
-      `Hyper-V Remove-VMSnapshot deleted "${safeSnap}" on ${safeName}`,
-    );
+    const steps = [this.findVm(vm), this.findSnapshot(snapName), "Remove-VMSnapshot -VMSnapshot $s -Confirm:$false"];
+    return this.runPowerShell(host, "deleteSnapshot", steps, `Hyper-V Remove-VMSnapshot deleted "${snapName}" on ${vm.name}`, 600_000);
   }
 
+  /** Removes the VM and the disk OpenSphere made for it. Any other disk stays, and the result names it. */
   async deleteVm(host: HypervisorHost, vm: HypervisorVmSpec): Promise<DriverExecutionResult> {
-    const comp = this.computerArg(host);
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
-    return this.runPowerShell(
-      "deleteVm",
-      `Remove-VM${comp} -Name '${safeName}' -Force`,
-      `Hyper-V Remove-VM deleted ${safeName}`,
-    );
+    const steps = [
+      this.findVm(vm),
+      "if (@('Off','Saved') -notcontains [string]$vm.State) { throw 'Power off the VM before deleting it.' }",
+      `$own=if ($vm.Notes -match '(?m)^${HYPERV_DISK_MARKER}(.+?)\\s*$') { $Matches[1] }`,
+      "Get-VMSnapshot -VM $vm | Remove-VMSnapshot -Confirm:$false",
+      // Checkpoint removal merges in the background; until it ends the VM still runs from .avhdx files.
+      "$until=(Get-Date).AddMinutes(25)",
+      "while (@(Get-VMHardDiskDrive -VM $vm | Where-Object { $_.Path -like '*.avhd*' }).Count) { if ((Get-Date) -gt $until) { throw 'Timed out waiting for checkpoints to merge; the VM was not deleted.' }; Start-Sleep -Milliseconds 500 }",
+      "$left=@(Get-VMHardDiskDrive -VM $vm | Where-Object { $_.Path } | ForEach-Object { $_.Path })",
+      "Remove-VM -VM $vm -Force",
+      ...(this.isLocal(host)
+        ? ["if ($own -and $left -contains $own) { try { Remove-Item -LiteralPath $own -Force; $left=@($left | Where-Object { $_ -ne $own }) } catch { } }"]
+        : []),
+      "ConvertTo-Json -Compress @{ note=$(if ($left.Count) { 'Disk files left on the host: '+($left -join ', ') } else { '' }) }",
+    ];
+    return this.runPowerShell(host, "deleteVm", steps, `Hyper-V Remove-VM deleted ${vm.name}`, 1_800_000);
   }
 
   async getConsoleEndpoint(host: HypervisorHost, vm: HypervisorVmSpec): Promise<ConsoleEndpointInfo> {
     const safeAddr = assertSafeHostAddress(host.address, "Hyper-V host address");
-    const safeName = assertSafeIdentifier(vm.name, "VM name");
     recordDriverOpMetric(this.kind, "getConsoleEndpoint", "success");
     return {
       protocol: "vmconnect",
       host: safeAddr,
       port: 2179,
-      uri: `vmconnect://${safeAddr}/${safeName}`,
+      uri: `vmconnect://${safeAddr}/${encodeURIComponent(vm.name)}`,
       live_executed: this.canExecuteLive(),
-      detail: `Hyper-V VMConnect endpoint for ${safeName} on ${safeAddr}.`,
+      detail: `Hyper-V VMConnect endpoint for ${vm.name} on ${safeAddr}.`,
     };
   }
 }

@@ -159,6 +159,44 @@ test("VM isolation: dry_run plans without changing anything; live isolate/releas
   }
 });
 
+test("Dry runs refuse a protected VM exactly where the real call does, and do not invent a full datastore", async () => {
+  const s = await startServer();
+  const previous = process.env.OPENSPHERE_PROTECTED_VMS;
+  process.env.OPENSPHERE_PROTECTED_VMS = "env-guarded";
+  try {
+    s.seedVm("vm-env-03", "env-guarded", "10.50.0.23");
+    s.seedVm("vm-free-04", "free-vm", "10.50.0.24");
+    const placed = s.db.prepare("SELECT host_id, datastore_id, network_id FROM vms WHERE id = 'vm-env-03'").get() as Json;
+    const other = s.db.prepare("SELECT id FROM hosts WHERE id != ? LIMIT 1").get(placed.host_id) as Json;
+    for (const [tool, args] of [
+      ["opensphere_power_vm", { action: "off" }],
+      ["opensphere_reconfigure_vm", { vcpus: 2 }],
+      ["opensphere_migrate_vm", { host_id: other.id }],
+    ] as Array<[string, Json]>) {
+      const dry = await s.tool(tool, { vm_id: "vm-env-03", ...args, dry_run: true });
+      assert.equal(dry.data.valid, false, `${tool}: ${dry.text}`);
+      assert.match(JSON.stringify(dry.data.errors), /ERR_PROTECTED_VM/, tool);
+      const real = await s.tool(tool, { vm_id: "vm-env-03", ...args });
+      assert.match(real.text, /ERR_PROTECTED_VM/, tool);
+      const free = await s.tool(tool, { vm_id: "vm-free-04", ...args, dry_run: true });
+      assert.doesNotMatch(free.text, /ERR_PROTECTED_VM/, tool);
+    }
+
+    const create = { name: "sized-vm", ...placed, vcpus: 1, memory_mb: 512, disk_gb: 4, dry_run: true };
+    s.db.prepare("UPDATE datastores SET capacity_gb = 0, free_gb = 0 WHERE id = ?").run(placed.datastore_id);
+    const unknown = await s.tool("opensphere_create_vm", create);
+    assert.equal(unknown.data.valid, true, unknown.text);
+    assert.match(JSON.stringify(unknown.data.warnings), /not known to OpenSphere/);
+    s.db.prepare("UPDATE datastores SET capacity_gb = 100, free_gb = 1 WHERE id = ?").run(placed.datastore_id);
+    const full = await s.tool("opensphere_create_vm", create);
+    assert.equal(full.data.valid, false, full.text);
+  } finally {
+    if (previous === undefined) delete process.env.OPENSPHERE_PROTECTED_VMS;
+    else process.env.OPENSPHERE_PROTECTED_VMS = previous;
+    await s.app.close();
+  }
+});
+
 test("VM isolation: protected, lab-dc01 and Protected-note VMs are vetoed with no side effects; override isolates with a reason", async () => {
   const s = await startServer();
   try {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { assertSafeIdentifier, isLiveDriversEnabled, libvirtDomainUuid, SnapshotIdentityError, type DriverExecutionResult, type RemoteVmSummary } from "../drivers/index.js";
+import { assertSafeIdentifier, hypervVmId, isLiveDriversEnabled, libvirtDomainUuid, SnapshotIdentityError, type DriverExecutionResult, type RemoteVmSummary } from "../drivers/index.js";
 import { parseGuestRef } from "../drivers/proxmox/client.js";
 import { getVmSnapshotTree } from "../drivers/vcenter/snapshots.js";
 import type { FleetRequest } from "./fleet-contract.js";
@@ -102,9 +102,6 @@ function snapshotName(target: Target, name: string | undefined): string {
         throw new Error("Snapshot name is unsupported by libvirt.");
       }
       break;
-    case "hyperv":
-      // Existing Hyper-V snapshot calls are name-addressed and expose no remote duplicate check.
-      throw new Error("Exact, unambiguous snapshot operations are unsupported by the Hyper-V driver.");
   }
   return name;
 }
@@ -140,11 +137,7 @@ function buildPlan(ctx: ParityServerContext, request: FleetRequest, vmId: string
     } else if (host.driver === "kvm-ssh") {
       if (!libvirtDomainUuid(spec.external_id)) throw new Error("Synchronize the libvirt VM inventory to obtain its domain UUID.");
     } else if (host.driver === "hyperv") {
-      try {
-        if (assertSafeIdentifier(spec.name, "VM name") !== spec.name) throw new Error();
-      } catch {
-        throw new Error("VM name is unsupported by its driver.");
-      }
+      if (!hypervVmId(spec.external_id)) throw new Error("Synchronize the Hyper-V VM inventory to obtain its VM Id.");
     }
     if (spec.power_state !== "poweredOn" && spec.power_state !== "poweredOff" && spec.power_state !== "suspended") {
       throw new Error("VM is not in a stable inventory power state.");
@@ -257,7 +250,6 @@ async function livePower(ctx: ParityServerContext, { host, spec }: Target): Prom
   }
   const uuid = host.driver === "kvm-ssh" ? libvirtDomainUuid(spec.external_id) : undefined;
   const matches = rows.filter((row) => host.driver === "kvm-ssh" ? uuid && libvirtDomainUuid(row.external_id) === uuid
-    : host.driver === "hyperv" && !spec.external_id ? row.name === spec.name
     : row.external_id === (spec.external_id ?? spec.id));
   const vm = matches[0];
   if (matches.length !== 1 || !vm || vm.is_template || vm.name !== spec.name) {

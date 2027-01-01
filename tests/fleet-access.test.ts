@@ -158,6 +158,13 @@ test("Operator guest history, audits, task results and events include only scope
   assert.match(JSON.stringify(await request(taskRoute, admin)), /guest-only-payload/);
   assertRedacted(await request(taskRoute, operator));
   await request(`/api/v1/tasks/${hiddenTaskId}`, operator, undefined, 404);
+  const deletedBy = async (actor: string) => {
+    const id = app.fleet.startBackgroundTask("vm.delete", "vm", "vm-gone", "gone", actor, async () => ({ ok: true, detail: "deleted" }));
+    await app.fleet.waitForTask(id);
+    return id;
+  };
+  await request(`/api/v1/tasks/${await deletedBy("operator")}`, operator);
+  await request(`/api/v1/tasks/${await deletedBy("admin")}`, operator, undefined, 404);
   const taskList = await request<{ items: Json[] }>("/api/v1/tasks", operator);
   assert.deepEqual(taskList.items.filter((item) => item.action === "guest.exec").map((item) => item.id), [visibleTaskId]);
   assertRedacted(taskList);
