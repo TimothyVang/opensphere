@@ -55,6 +55,8 @@ Keep the server on loopback while evaluating it. Before connecting real infrastr
 
 Available actions depend on the driver and host capabilities. Live driver execution requires `OPENSPHERE_ENABLE_LIVE_DRIVERS=1`. Leave it off for the demo.
 
+For a one-VM release check on reserved vCenter infrastructure, use the separate [qualification listener](docs/OPERATIONS.md#reserved-vcenter-qualification). Do not enroll the reservation in the ordinary control plane.
+
 ## Connect an AI agent
 
 [![OpenSphere MCP server on Glama](https://glama.ai/mcp/servers/TimothyVang/opensphere/badges/score.svg)](https://glama.ai/mcp/servers/TimothyVang/opensphere)
